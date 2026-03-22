@@ -1,6 +1,6 @@
 import pygame as pg
 import sys
-import cv2
+import cv2 
 import math
 import os
 import asyncio
