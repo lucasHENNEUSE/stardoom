@@ -4,6 +4,16 @@ import cv2
 import math
 import os
 import asyncio
+
+# --- GESTION DES CHEMINS POUR PYINSTALLER ---
+if getattr(sys, 'frozen', False):
+    # Si compilé, on se place dans le dossier contenant les ressources (_internal)
+    os.chdir(sys._MEIPASS)
+else:
+    # Sinon, on se place dans le dossier du script
+    os.chdir(os.path.dirname(os.path.abspath(__file__)))
+# --------------------------------------------
+
 from settings import *
 from map import *
 from player import *
