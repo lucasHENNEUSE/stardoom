@@ -196,6 +196,11 @@ class Game:
         self.menu_ui = MenuUI(self)
         self.controls_active = False
         self.treasures_active = False
+        from net import Session                    # coopératif en réseau
+        from menus import Lobby
+        self.net = Session(self)
+        self.lobby = Lobby(self)
+        self.mp_lobby = False
         from cinema import Prologue
         self.prologue = None                        # (cinématique d'ouverture retirée : le menu s'ouvre direct)
         self.intro = None
@@ -205,6 +210,7 @@ class Game:
         self.hazards = Hazards(self)
         self.holo = HoloMap(self)
         self.driving = None
+        self.passenger = None                       # coop : passager de la jeep conduite par le coéquipier
         from airlock import Airlocks
         self.airlocks = Airlocks(self)
         self.new_game(self.difficulty)
@@ -338,6 +344,7 @@ class Game:
 
     def complete_chapter(self, chapter):
         """Fin d'un chapitre : récit, puis chapitre suivant."""
+        self.net.finish('complete_chapter', [chapter])
         self.unlock_chapter(min(10, chapter + 1))
         self.sound.stop_ambience()
         if chapter == 1:
@@ -354,6 +361,9 @@ class Game:
 
     def board_ship(self):
         if self.chapter == 2 and not self.story:
+            if not self.net.gate():
+                return
+            self.net.finish('board_ship', [])
             self.sound.door.play()
             self.complete_chapter(2)
 
@@ -372,6 +382,8 @@ class Game:
             self.sound.player_pain.play()
             self.object_renderer.notify(f"IL RESTE {n} ENNEMIS DANS LA BASE !", (255, 80, 60), big=True)
             return
+        if not self.map.cfg.get('missions') and not self.net.gate():
+            return                              # (fin du chapitre : il faut être ensemble)
         hostage.free()
         self.sound.door.play()
         self.object_renderer.notify(f"{hostage.NAME} EST LIBRE !", (120, 255, 160), big=True)
@@ -599,6 +611,7 @@ class Game:
 
     def complete_level(self, level):
         """Toutes les missions du niveau sont accomplies : récit, puis niveau suivant (ou fin du jeu)."""
+        self.net.finish('complete_level', [level])
         if self.map.cfg.get('elevator') and getattr(self, 'elevator_done', None) != level:
             if not getattr(self, 'elevator', None):
                 self.start_elevator(level)              # d'abord, la vraie descente en ascenseur
@@ -620,6 +633,8 @@ class Game:
 
     # =================================================================== véhicule, vortex, boss
     def leave_vehicle(self):
+        if getattr(self, 'passenger', None):
+            self.passenger = None
         if getattr(self, 'driving', None):
             self.driving.engine(False)
             self.driving = None
@@ -878,10 +893,14 @@ class Game:
 
     def menu_entries(self):
         if os.path.exists(self.save_path()):
-            return ['CONTINUER', 'NOUVELLE PARTIE', 'CHAPITRES', 'TRESORS', 'COMMANDES', 'PARAMETRES', 'QUITTER']
-        return ['JOUER', 'CHAPITRES', 'TRESORS', 'COMMANDES', 'PARAMETRES', 'QUITTER']
+            return ['CONTINUER', 'NOUVELLE PARTIE', 'CHAPITRES', 'MULTIJOUEUR', 'TRESORS', 'COMMANDES',
+                    'PARAMETRES', 'QUITTER']
+        return ['JOUER', 'CHAPITRES', 'MULTIJOUEUR', 'TRESORS', 'COMMANDES', 'PARAMETRES', 'QUITTER']
 
     def respawn(self):
+        if self.net.connected and self.net.same_level() and not self.net.remote.get('dead'):
+            self.coop_respawn()                 # coop : on revient auprès du coéquipier, le niveau continue
+            return
         cp = self.checkpoint_data
         lvl = cp['level']
         self.level_states.pop(lvl, None)        # les monstres du niveau réapparaissent
@@ -907,6 +926,75 @@ class Game:
         self.object_renderer.damage_alpha = 0
         self.dead = False
         self.sound.play_theme()
+
+    # ----- coop : passager de la jeep
+    def enter_passenger(self, jeep):
+        self.passenger = jeep
+        self.passenger_cam = 2.9
+        self.sound.door.play()
+        self.object_renderer.notify("PASSAGER : SOURIS POUR VISER, CLIC POUR TIRER, E POUR DESCENDRE",
+                                    (255, 210, 120), big=True)
+
+    def leave_passenger(self):
+        j = self.passenger
+        self.passenger = None
+        if j is None:
+            return
+        p = self.player
+        for side in (1, -1):
+            a = j.heading + side * math.pi / 2
+            x, y = j.x + math.cos(a) * 1.3, j.y + math.sin(a) * 1.3
+            if not self.map.is_blocked(int(x), int(y)):
+                p.x, p.y = x, y
+                break
+        p.z = self.map.floor_at(p.x, p.y)
+        p.pitch = 0.0
+        self.sound.door.play()
+
+    def update_passenger(self):
+        """Vue à la 3e personne derrière la jeep (on tourne la caméra à la souris), tir libre au viseur."""
+        j = self.passenger
+        p = self.player
+        if not j.remote_driven:                     # le conducteur est descendu
+            self.leave_passenger()
+            self.object_renderer.notify("LE CONDUCTEUR EST DESCENDU", (255, 200, 120))
+            return
+        p.mouse_control()
+        d = 2.9
+        while d > 0.8:
+            cx, cy = j.x - math.cos(p.angle) * d, j.y - math.sin(p.angle) * d
+            if not self.map.is_blocked(int(cx), int(cy)):
+                break
+            d -= 0.15
+        p.x, p.y = j.x - math.cos(p.angle) * d, j.y - math.sin(p.angle) * d
+        p.z = max(self.map.floor_at(p.x, p.y), j.z) + 0.55
+        p.vx = p.vy = 0.0
+        p.moving = False
+        if pg.mouse.get_pressed()[0] and self.mouse_captured:
+            p.fire()
+        p.check_interaction()
+
+    def coop_respawn(self):
+        """Coopératif : le soldat tombé réapparaît à côté de son coéquipier, avec 60 PV, sans recharger
+        le niveau (les deux parties restent identiques)."""
+        p = self.player
+        rx, ry = self.net.remote['x'], self.net.remote['y']
+        spot = (rx, ry)
+        for a in range(8):
+            x, y = rx + math.cos(a * math.pi / 4) * 0.9, ry + math.sin(a * math.pi / 4) * 0.9
+            if not self.map.is_blocked(int(x), int(y)):
+                spot = (x, y)
+                break
+        p.x, p.y = spot
+        p.z = self.map.floor_at(*spot)
+        p.health = 60
+        p.ammo['pistolet'] = max(p.ammo['pistolet'], 20)
+        p.recoil = 0.0
+        self.object_renderer.damage_alpha = 0
+        self.dead = False
+        self.set_mouse_capture(True)
+        self.sound.play_theme()
+        self.object_renderer.notify("TON COEQUIPIER T'A RELEVE", (120, 255, 160), big=True)
 
     def on_player_death(self):
         self.holo.close_now()
@@ -1096,7 +1184,7 @@ class Game:
     def cursor_should_hide(self):
         return not (self.menu_active or self.difficulty_menu_active or self.paused or self.victory
                     or self.options_menu.active or self.chapter_menu_active or self.controls_active
-                    or self.treasures_active)
+                    or self.treasures_active or self.mp_lobby)
 
     def wsl_soft_hide(self):
         """Sous WSL hors mode relatif, pygame active le mode relatif (cassé sous WSL) si le curseur est
@@ -1212,6 +1300,19 @@ class Game:
                 await asyncio.sleep(0.01)
 
     def update_render_only(self):
+        if self.paused and self.net.connected and not self.dead:
+            # coop : le menu pause ne fige pas le monde (le coéquipier continue de jouer, les monstres aussi)
+            self.delta_time = min(self.clock.get_time(), 50)
+            self.raycasting.update()
+            self.object_handler.update()
+            self.net.update_remote_sprite()
+            self.map.update(self.delta_time)
+            self.pathfinding.update()
+            self.object_renderer.draw()
+            self.weapon.draw()
+            self.object_renderer.draw_hud_layer()
+            self.net.draw_overlay(self.screen)
+            return
         self.raycasting.update()
         for s in self.object_handler.sprite_list:
             s.get_sprite()
@@ -1718,6 +1819,11 @@ class Game:
                         self.sound.clunk.play()
                 continue
 
+            # --- écran MULTIJOUEUR
+            if self.mp_lobby:
+                self.lobby.event(event)
+                continue
+
             # --- galerie des TRESORS
             if self.treasures_active:
                 if self.menu_ui.treasures_event(event):
@@ -1912,6 +2018,8 @@ class Game:
                         self.menu_rects = []
                     elif entry == 'COMMANDES':
                         self.open_controls()
+                    elif entry == 'MULTIJOUEUR':
+                        self.lobby.open()
                     elif entry == 'TRESORS':
                         self.treasures_active = True
                         self.menu_ui.treasure_t = 0
@@ -1949,6 +2057,7 @@ class Game:
                     ch = self.pending_chapter
                     lvl = self.pending_level
                     self.new_game(self.difficulty_options[choice], chapter=ch)
+                    self.net.on_start_chapter(ch, lvl, self.difficulty_options[choice])
                     if lvl is not None:                 # accès direct à un niveau (test)
                         self.sound.stop_ambience()
                         pg.mixer.music.stop()
@@ -2010,6 +2119,8 @@ class Game:
         if getattr(self, 'elevator', None):                  # dans la cabine : on regarde, on ne marche pas
             self.player.mouse_control()
             self.update_elevator(self.delta_time)
+        elif self.passenger and not self.dead and not self.victory:     # passager de la jeep (coop)
+            self.update_passenger()
         elif self.driving and not self.dead and not self.victory:       # au volant de la jeep
             self.driving.drive(self.delta_time)
             self.player.check_interaction()
@@ -2021,6 +2132,7 @@ class Game:
         self.raycasting.update()
         self.pathfinding.update()
         self.object_handler.update()
+        self.net.update_remote_sprite()
         self.weapon.update()
         self.map.update(self.delta_time)
         self.airlocks.update(self.delta_time)
@@ -2034,6 +2146,13 @@ class Game:
         """Une image du jeu (événements, logique, rendu)."""
         self.check_events()
         self.apply_cursor()
+        self.net.poll()
+        if self.mp_lobby:
+            self.lobby.draw(self.screen)
+            pg.display.flip()
+            self.clock.tick(60)
+            self.delta_time = 0
+            return
         if self.prologue is not None:
             self.prologue.draw()
             pg.display.flip()
@@ -2122,9 +2241,9 @@ class Game:
             self.update()
             self.object_renderer.draw()
             self.apply_ads_zoom()
-            if self.driving:                             # au volant : pas d'arme en main
+            if self.driving or self.passenger:           # au volant / passager : pas d'arme en main
                 self.weapon.update_weld_sound(False)
-                if self.driving.inside:
+                if self.driving and self.driving.inside:
                     self.driving.draw_cockpit(self.screen)
             elif not self.holo.visible:                 # (la main tient la montre)
                 self.weapon.draw()
@@ -2132,6 +2251,7 @@ class Game:
                 self.weapon.update_weld_sound(False)
             self.object_renderer.draw_hud_layer()
             self.missions.draw(self.screen)
+            self.net.draw_overlay(self.screen)
             self.hazards.draw(self.screen)
             self.airlocks.draw(self.screen)
             self.draw_elevator_hud()

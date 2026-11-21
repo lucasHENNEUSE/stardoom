@@ -50,6 +50,21 @@ class ObjectHandler:
 
     # ------------------------------------------------------------------ setup
     def setup(self):
+        """Prépare le niveau. En coopératif, le tirage aléatoire est fixé par le niveau et la difficulté :
+        les deux ordinateurs obtiennent exactement les mêmes monstres, aux mêmes places, dans le même ordre."""
+        net = getattr(self.game, 'net', None)
+        if net is not None and net.active:
+            state = random.getstate()
+            random.seed(self.game.current_level * 7919 + {'FACILE': 1, 'MEDIUM': 2, 'DIFFICILE': 3}.get(self.difficulty, 2))
+            try:
+                self._setup()
+            finally:
+                random.setstate(state)
+        else:
+            self._setup()
+        self.ready = True
+
+    def _setup(self):
         game = self.game
         gmap = game.map
         cfg = gmap.cfg
@@ -151,6 +166,10 @@ class ObjectHandler:
         gmap = self.game.map
         passable = (set(gmap.floor_cells) | set(gmap.gates) | set(gmap.doors)) - set(gmap.void) - set(gmap.solid)
         start = self.game.player.map_pos
+        net = getattr(self.game, 'net', None)
+        if net is not None and net.active:                  # coop : depuis l'entrée officielle du niveau
+            sx, sy = gmap.cfg.get('spawn', (start[0] + 0.5, start[1] + 0.5))
+            start = (int(sx), int(sy))
         dist = {start: 0}
         q = deque([start])
         jumps = {}                                   # cabines d'ascenseur reliées entre elles
@@ -485,6 +504,14 @@ class ObjectHandler:
             npc.update()
 
     def add_npc(self, npc):
+        net = getattr(self.game, 'net', None)
+        if net is not None and getattr(self, 'ready', False) and self.game.object_handler is self:
+            if net.client_synced():
+                return                              # client : seuls les monstres de l'hôte apparaissent
+            self.npc_list.append(npc)
+            if net.host_synced():
+                net.send_spawn(npc)
+            return
         self.npc_list.append(npc)
 
     def add_sprite(self, sprite):

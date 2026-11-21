@@ -48,6 +48,24 @@ Menu principal animé (`menus.py`) : la vidéo de fond est assombrie et teintée
 - Grain et vignette aussi sur les récits entre les chapitres et sur l'écran de victoire.
 - Menu **TRESORS** : galerie des 20 trésors de collection (icône, nom, description et lieu ; ceux qui manquent indiquent leur chapitre et leur niveau).
 
+## Multijoueur coopératif (2 joueurs, 2 ordinateurs)
+
+Menu **MULTIJOUEUR** (`net.py`, `menus.py`, `playerskin.py`) :
+1. Chacun choisit son **NOM** et sa **COULEUR** (10 teintes : seule l'armure du soldat change, le sang et la peau restent ; aperçu du soldat qui tourne sur lui-même).
+2. Le premier clique **HEBERGER UNE PARTIE** : son adresse IP s'affiche en bas.
+3. L'autre tape cette adresse dans **IP DE L'HOTE** puis **REJOINDRE LA PARTIE**.
+4. Une fois le coéquipier connecté, l'hôte clique **CHOISIR LE CHAPITRE ET LANCER**, puis la difficulté : le coéquipier est emmené automatiquement dans le même chapitre.
+
+En jeu : chacun voit l'autre en temps réel (8 directions, dans sa couleur, éclair et son de ses tirs) avec son nom et sa barre de vie au-dessus de la tête ; l'état du coéquipier s'affiche sous le radar. L'hôte fait autorité sur les monstres : ils sont identiques sur les deux écrans, visent le joueur le plus proche, et les tirs du coéquipier les blessent vraiment. Leviers, herses, portes, missions, objets de mission et passages secrets sont partagés. Un joueur tombé est relevé à côté de son coéquipier (60 PV) sans recharger le niveau ; en coop, le menu pause ne fige pas le jeu. Les trésors de collection restent personnels.
+
+Règles du coopératif :
+- **Finir ensemble** : aucun joueur ne peut terminer un niveau (bouton de fin, interrupteur final, rampe du vaisseau, libération du professeur, dernière mission) si son coéquipier n'est pas avec lui (à moins de 5 cases). Quand l'un termine, la fin se déclenche au même moment chez l'autre.
+- **Vaisseau (chapitre 3)** : les deux joueurs voient exactement la même scène depuis le cockpit ; l'hôte pilote (esquive), chacun tire avec son propre viseur, dans sa couleur, et voit le viseur de l'autre avec son nom. Les démons abattus par l'un le sont aussi chez l'autre ; c'est l'hôte qui relance le vaisseau s'il est détruit.
+- **Jeep (chapitre 6)** : le premier qui monte conduit. Le second qui monte (E près de la jeep : « MONTER EN PASSAGER ») voit la jeep à la 3e personne, tourne la caméra à la souris et tire au viseur, sans conduire ; E pour descendre (il descend aussi tout seul si le conducteur sort).
+- **Carte, radar et montre** : le coéquipier y apparaît en flèche de sa couleur avec son nom (sur le radar, un point au bord indique sa direction quand il est loin).
+
+Réseau : port **TCP 50777**. Sur le même réseau local (Wi-Fi / box), l'adresse affichée suffit. À distance, le plus simple est un VPN de jeu (Radmin VPN, ZeroTier, Tailscale) : utiliser l'adresse du VPN ; sinon ouvrir le port 50777 sur la box de l'hôte. Le pare-feu Windows de l'hôte peut demander d'autoriser Python à la première partie. Les deux joueurs doivent avoir la même version du jeu.
+
 ## Fin de jeu et nouvelle partie
 
 - Musique de fin (`resources/music/fin.ogg`, composée par `tools/musique.py fin`) : elle commence avec l'épilogue après la mort du Dévoreur et continue sur l'écran de victoire.

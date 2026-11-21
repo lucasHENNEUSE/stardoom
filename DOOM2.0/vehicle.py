@@ -81,6 +81,8 @@ class Jeep(SpriteObject):
         self._mirror_imgs = [None, None]
         self._mirror_frame = 0
         self._wall_rgb = {}
+        self.remote_driven = False      # coop : le coéquipier conduit (on reçoit sa position)
+        self.net_pose = None
 
     # ------------------------------------------------------------ images
     @classmethod
@@ -166,10 +168,26 @@ class Jeep(SpriteObject):
         cls._COCKPIT = {'imgs': imgs, 'mirrors': mirrors}
         return cls._COCKPIT
 
+    def follow_remote(self, dt):
+        """Coop : la jeep suit la position envoyée par le coéquipier qui conduit (lissée)."""
+        x, y, h, sp, steer, wheel = self.net_pose
+        if math.hypot(x - self.x, y - self.y) > 3:
+            self.x, self.y = x, y
+        k = min(1.0, dt * 0.012)
+        self.x += (x - self.x) * k
+        self.y += (y - self.y) * k
+        dh = (h - self.heading + math.pi) % math.tau - math.pi
+        self.heading = (self.heading + dh * k) % math.tau
+        self.speed, self.steer = sp, steer
+        self.wheel_a += sp * dt / 0.35
+        self.dust(dt)
+
     def update(self):
         g = self.game
         if g.driving is self and self.inside:          # la caméra est dans l'habitacle
             return
+        if self.remote_driven and self.net_pose and g.driving is not self:
+            self.follow_remote(g.delta_time)
         p = g.player
         phi = math.atan2(p.y - self.y, p.x - self.x)
         rel = (phi - self.heading + math.pi) % math.tau - math.pi    # 0 = la caméra est devant le capot
@@ -338,6 +356,9 @@ class Jeep(SpriteObject):
     # ------------------------------------------------------------ monter / descendre
     def enter(self):
         g = self.game
+        if self.remote_driven:                          # coop : le coéquipier conduit -> passager
+            g.enter_passenger(self)
+            return
         g.driving = self
         self.cam = (g.player.x, g.player.y)
         g.sound.door.play()

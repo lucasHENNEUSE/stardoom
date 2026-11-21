@@ -30,6 +30,8 @@ DEFAULT_OPTIONS = {
     'chapter_max': 1,
     # trésors de collection trouvés dans les cachettes (gardés d'une partie à l'autre)
     'treasures': [],
+    # multijoueur coopératif
+    'mp_name': 'SOLDAT', 'mp_color': 'VERT', 'mp_ip': '192.168.1.',
     # interne
     'fov_pending': False,
 }

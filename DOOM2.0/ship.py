@@ -42,6 +42,8 @@ class Flyer:
         self.alive = True
         self.dying = 0
         self.hold = 7.5 if boss else random.uniform(4.2, 6.5)   # distance où il se met à tourner autour
+        mode.next_id = getattr(mode, 'next_id', 0) + 1
+        self.id = mode.next_id                                 # (coop : identifiant partagé)
 
     def update(self, mode, dt):
         now = pg.time.get_ticks()
@@ -146,6 +148,7 @@ class ShipMode:
         self.explosions = []
         self.next_spawn = 0
         self.next_fire = 0
+        self.next_fire_r = 0
         self.boss_spawned = False
         self.dead = False
         self.dead_time = 0
@@ -264,18 +267,27 @@ class ShipMode:
         snd.feu.play()
 
     def fire(self):
+        self.fire_at(self.cx, self.cy, 'me')
+
+    def fire_at(self, cx, cy, who='me'):
+        """Tir des deux canons vers (cx, cy). who = 'me' (ce joueur) ou 'mate' (le coéquipier, en coop)."""
         now = pg.time.get_ticks()
-        if now < self.next_fire:
-            return
-        self.next_fire = now + 110
-        self.firing = True
+        if who == 'me':
+            if now < self.next_fire:
+                return
+            self.next_fire = now + 110
+            self.firing = True
+            self.shake = min(4, self.shake + 1.2)
+        else:
+            if now < self.next_fire_r:
+                return
+            self.next_fire_r = now + 110
         for side in (-1, 1):
-            self.beams.append((side, self.cx, self.cy, now))
-        self.shake = min(4, self.shake + 1.2)
+            self.beams.append((side, cx, cy, now, who))
         # tir instantané : le démon le plus proche sous le viseur est touché
         best = None
         for f in self.flyers:
-            if f.alive and not f.dying and f.rect and f.rect.inflate(16, 16).collidepoint(self.cx, self.cy):
+            if f.alive and not f.dying and f.rect and f.rect.inflate(16, 16).collidepoint(cx, cy):
                 if best is None or f.z < best.z:
                     best = f
         if best:
@@ -470,6 +482,10 @@ class ShipMode:
     # ------------------------------------------------------------------ événements
     def handle_event(self, event):
         g = self.game
+        if self.coop() and event.type == pg.KEYDOWN and event.key == pg.K_ESCAPE:
+            return                                  # coop : pas de pause (le coéquipier joue aussi)
+        if self.mirror() and self.dead:
+            return                                  # coop : c'est l'hôte qui relance le vaisseau
         if event.type == pg.KEYDOWN and event.key == pg.K_ESCAPE:
             self.paused = not self.paused
             g.set_mouse_capture(not self.paused)
@@ -495,10 +511,128 @@ class ShipMode:
                                   self.cy + event.rel[1] * sens * (-1 if g.invert_y else 1)))
 
     # ------------------------------------------------------------------ boucle
+    # ------------------------------------------------------------------ coopératif
+    def coop(self):
+        net = getattr(self.game, 'net', None)
+        return net is not None and net.connected
+
+    def mirror(self):
+        """Client en coop : il voit la même scène que l'hôte (qui pilote) et tire avec son propre viseur."""
+        net = getattr(self.game, 'net', None)
+        return net is not None and net.connected and net.role == 'client'
+
+    def net_send(self):
+        net = self.game.net
+        now = pg.time.get_ticks()
+        if now - net.t_ship < 50:
+            return
+        net.t_ship = now
+        held = bool(pg.mouse.get_pressed()[0] or pg.key.get_pressed()[pg.K_SPACE])
+        if net.role == 'client':
+            net.link.send({'t': 'shipc', 'cx': round(self.cx), 'cy': round(self.cy),
+                           'fire': held and self.phase in ('atmo', 'space') and not self.dead})
+            return
+        r = lambda v: round(v, 3)
+        net.link.send({
+            't': 'ships', 'ph': self.phase, 'pt': int(self.phase_time), 'sx': r(self.sx), 'sy': r(self.sy),
+            'vx': round(self.vx, 5), 'vy': round(self.vy, 5), 'hull': round(self.hull, 1), 'kills': self.kills,
+            'dead': self.dead, 'cx': round(self.cx), 'cy': round(self.cy), 'msg': list(self.message),
+            'f': [[f.id, r(f.x), r(f.y), r(f.z), round(f.hp), round(f.max_hp), int(f.boss), int(f.dying), f.frame]
+                  for f in self.flyers],
+            's': [[r(sh.x), r(sh.y), r(sh.z), int(sh.boss)] for sh in self.shots],
+            'e': [[r(e[0]), r(e[1]), r(e[2]), int(e[3]), e[4]] for e in self.explosions],
+            'b': [[b[0], round(b[1]), round(b[2]), b[4]] for b in self.beams],
+        })
+
+    def apply_host_state(self, dt):
+        net = self.game.net
+        st = net.ship_remote
+        if not st:
+            return
+        if st['ph'] != self.phase:
+            if st['ph'] == 'takeoff' or (self.phase == 'takeoff' and st['ph'] != 'takeoff'):
+                pass
+            self.phase = st['ph']
+        self.phase_time = st['pt']
+        self.sx, self.sy, self.vx, self.vy = st['sx'], st['sy'], st['vx'], st['vy']
+        if st['hull'] < self.hull - 0.5 and not st['dead']:          # le vaisseau encaisse un coup
+            self.shield_flash = 1.0
+            self.shake = 10
+            self.game.sound.player_pain.play()
+            self.hit_windshield(HALF_WIDTH + random.randint(-200, 200), HALF_HEIGHT - random.randint(0, 80),
+                                big=st['hull'] < self.hull - 12)
+        if st['dead'] and not self.dead:
+            self.dead_time = pg.time.get_ticks()
+            self.game.sound.space_boom.play()
+        if not st['dead'] and self.dead:                  # l'hôte a relancé le vaisseau
+            self.cracks.fill((0, 0, 0, 0))
+            self.crack_count = 0
+        self.hull, self.kills, self.dead = st['hull'], st['kills'], st['dead']
+        self.mate_cross = (st['cx'], st['cy'])
+        if tuple(st['msg']) != getattr(self, '_last_msg', None):
+            self._last_msg = tuple(st['msg'])
+            self.message_set(st['msg'][0])
+        old = {f.id: f for f in self.flyers}
+        flyers = []
+        for fid, x, y, z, hp, mhp, boss, dying, frame in st['f']:
+            f = old.get(fid)
+            if f is None:
+                f = Flyer(self, z=z, boss=bool(boss))
+                f.id = fid
+            elif hp < f.hp:
+                f.hit_time = pg.time.get_ticks()
+            if dying and not f.dying:
+                self.boom(x, y, z, 1.6 if boss else 1.0)
+                self.game.sound.space_boom.play()
+            f.x, f.y, f.z, f.hp, f.max_hp, f.dying, f.frame = x, y, z, hp, mhp, dying, frame
+            flyers.append(f)
+        self.flyers = flyers
+        shots = []
+        for x, y, z, boss in st['s']:
+            sh = Shot.__new__(Shot)
+            sh.x, sh.y, sh.z, sh.boss = x, y, z, bool(boss)
+            sh.vx = sh.vy = 0.0
+            sh.speed = 0.0
+            shots.append(sh)
+        self.shots = shots
+        now = pg.time.get_ticks()
+        local_e = [e for e in self.explosions if e[3] < 900]
+        self.explosions = [[x, y, z, age, size] for x, y, z, age, size in st['e']] or local_e
+        self.beams = [(side, tx, ty, now, 'me' if who == 'mate' else 'mate') for side, tx, ty, who in st['b']]
+        net.ship_remote = None
+
     def update(self, dt):
         if self.paused:
             return
+        if self.coop():
+            self.net_send()
+        if self.mirror():                           # client : la scène vient de l'hôte
+            now = pg.time.get_ticks()
+            self.shake = max(0.0, self.shake - dt * 0.02)
+            self.shield_flash = max(0.0, self.shield_flash - dt * 0.003)
+            self.apply_host_state(dt)
+            if self.phase == 'takeoff':
+                self.update_takeoff(dt)
+            self.update_particles(dt)
+            for e in self.explosions:
+                e[3] += dt
+            held = (pg.mouse.get_pressed()[0] or pg.key.get_pressed()[pg.K_SPACE]) and self.phase in ('atmo', 'space')
+            if held and not self.dead and now >= self.next_fire:      # retour immédiat : son et secousse
+                self.next_fire = now + 110
+                self.firing = True
+                self.shake = min(4, self.shake + 1.2)
+            self.update_phaser(held and not self.dead)
+            cloud_speed = {'atmo': 0.012, 'takeoff': 0.03 if self.phase_time > 4600 else 0.0}.get(self.phase, 0.0)
+            for c in self.clouds:
+                c[2] -= dt * cloud_speed
+            self.clouds = [c if c[2] > 0.5 else self._new_cloud() for c in self.clouds]
+            return
         now = pg.time.get_ticks()
+        rm = self.game.net.ship_remote if self.coop() else None     # hôte : tir du coéquipier
+        if rm is not None:
+            self.mate_cross = (rm['cx'], rm['cy'])
+            if rm.get('fire') and self.phase in ('atmo', 'space') and not self.dead:
+                self.fire_at(rm['cx'], rm['cy'], 'mate')
         self.phase_time += dt
         self.shake = max(0.0, self.shake - dt * 0.02)
         self.shield_flash = max(0.0, self.shield_flash - dt * 0.003)
@@ -803,8 +937,14 @@ class ShipMode:
             self.draw_speed_lines(screen, 0.6)
         # tirs laser
         by = getattr(self, 'dash_y', HEIGHT - 100) - 6
-        for side, tx, ty, t0 in self.beams:
+        from playerskin import color_rgb
+        for beam in self.beams:
+            side, tx, ty, t0 = beam[:4]
+            who = beam[4] if len(beam) > 4 else 'me'
             sx = HALF_WIDTH + side * 380
+            if self.coop():
+                col = color_rgb(self.game.options['mp_color'] if who == 'me' else self.game.net.remote_color)
+                pg.draw.circle(screen, col, (int(tx), int(ty)), 9, 2)
             glow = pg.Surface(RES, pg.SRCALPHA)
             pg.draw.line(glow, (255, 140, 40, 90), (sx, by), (tx, ty), 11)       # rayon phaser orangé
             screen.blit(glow, (0, 0), special_flags=pg.BLEND_ADD)
@@ -946,6 +1086,18 @@ class ShipMode:
         # viseur (pas pendant le décollage)
         cx, cy = (int(self.cx), int(self.cy)) if self.phase != 'takeoff' else (-100, -100)
         col = (90, 230, 255)
+        if self.coop():                             # coop : chaque viseur dans la couleur de son joueur
+            from playerskin import color_rgb
+            net = self.game.net
+            col = color_rgb(self.game.options['mp_color'])
+            mc = getattr(self, 'mate_cross', None)
+            if mc and self.phase != 'takeoff':
+                mcol = color_rgb(net.remote_color)
+                mx, my = int(mc[0]), int(mc[1])
+                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    pg.draw.line(screen, mcol, (mx + dx * 9, my + dy * 9), (mx + dx * 19, my + dy * 19), 2)
+                pg.draw.circle(screen, mcol, (mx, my), 14, 1)
+                screen.blit(self.font_small.render(net.remote_name, True, mcol), (mx + 18, my + 10))
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             pg.draw.line(screen, col, (cx + dx * 10, cy + dy * 10), (cx + dx * 22, cy + dy * 22), 2)
         pg.draw.circle(screen, col, (cx, cy), 16, 1)
@@ -987,7 +1139,8 @@ class ShipMode:
             t = self.font_big.render("VAISSEAU DETRUIT", True, (255, 80, 60))
             screen.blit(t, t.get_rect(center=(HALF_WIDTH, HALF_HEIGHT - 20)))
             if now - self.dead_time > 1800:
-                s = self.font.render("ENTREE / CLIC : redecoller", True, 'white')
+                s = self.font.render("ENTREE / CLIC : redecoller" if not self.mirror() else
+                                     "L'hote va relancer le vaisseau...", True, 'white')
                 screen.blit(s, s.get_rect(center=(HALF_WIDTH, HALF_HEIGHT + 40)))
         if self.paused:
             veil = pg.Surface(RES, pg.SRCALPHA)

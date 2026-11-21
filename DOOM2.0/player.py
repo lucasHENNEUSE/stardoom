@@ -151,6 +151,9 @@ class Player:
             weapon.dry_fire()
             return
         self.ammo[current] -= 1
+        net = getattr(self.game, 'net', None)
+        if net is not None:
+            net.fire_count += 1                     # (le coéquipier entend le tir et voit l'éclair)
         if current == 'pistolet':
             self.game.sound.tir_pistolet.play()
         elif current == 'plasma':
@@ -439,6 +442,9 @@ class Player:
         if getattr(game, 'driving', None):              # au volant : E = descendre
             game.driving.exit()
             return
+        if getattr(game, 'passenger', None):            # passager (coop) : E = descendre
+            game.leave_passenger()
+            return
         jeep = getattr(game.object_handler, 'jeep', None)
         if jeep and math.hypot(self.x - jeep.x, self.y - jeep.y) < 2.2:
             jeep.enter()
@@ -505,6 +511,8 @@ class Player:
             m = next((q for q in gmap.cfg['missions'] if q['id'] == 'sortie'), None)
             if 's:exit' in gmap.progress:
                 return
+            if m and ms.available(m) and not game.net.gate():
+                return                                  # coop : le coéquipier doit être avec toi
             if m and ms.available(m):
                 gmap.progress.add('s:exit')
                 game.sound.clunk.play()
@@ -515,6 +523,8 @@ class Player:
                 game.sound.clunk.play()
                 renderer.notify("VERROUILLE : TERMINE D'ABORD LES OBJECTIFS", (255, 120, 80))
         elif tile == FINAL_SWITCH:
+            if game.object_handler.alive_count() == 0 and not game.net.gate():
+                return
             if game.object_handler.alive_count() > 0:
                 self.get_damage(15)
                 renderer.trigger_lightning_trap()
@@ -528,11 +538,15 @@ class Player:
         text = None
         hostage = self.nearest_hostage()
         jeep = getattr(game.object_handler, 'jeep', None)
+        if getattr(game, 'passenger', None):
+            game.object_renderer.prompt = "PASSAGER  -  CLIC : TIRER    E : DESCENDRE"
+            return
         if getattr(game, 'driving', None):
             game.object_renderer.prompt = None
             return
         if jeep and math.hypot(self.x - jeep.x, self.y - jeep.y) < 2.2:
-            game.object_renderer.prompt = "[E] MONTER DANS LA JEEP"
+            game.object_renderer.prompt = ("[E] MONTER EN PASSAGER" if getattr(jeep, 'remote_driven', False)
+                                           else "[E] MONTER DANS LA JEEP")
             return
         if self.doctor_in_reach() and not game.dialogue_active:
             text = "[E] PARLER AU DOCTEUR TRAC"

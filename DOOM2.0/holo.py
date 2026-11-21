@@ -166,6 +166,9 @@ class HoloMap:
                 pg.draw.circle(surf, (200, 120, 255), (int(cx), int(cy)), r, 1)
                 if (now // 500) % 2:
                     surf.blit(self.font.render("SIGNAL ?", True, (200, 120, 255)), (cx - 28, cy + r + 2))
+        net = getattr(g, 'net', None)                             # coéquipier (coop) : pour le retrouver
+        if net is not None and net.connected and net.same_level():
+            net.mate_marker(surf, ox + net.remote['x'] * cell, oy + net.remote['y'] * cell, 1.2, now, True, self.font)
         px, py = ox + p.x * cell, oy + p.y * cell                 # joueur
         a = p.angle
         pts = [(px + math.cos(a) * 9, py + math.sin(a) * 9), (px + math.cos(a + 2.5) * 6, py + math.sin(a + 2.5) * 6),

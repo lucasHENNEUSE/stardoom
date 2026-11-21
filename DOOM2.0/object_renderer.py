@@ -1773,6 +1773,16 @@ class ObjectRenderer:
         pg.draw.polygon(surf, (235, 250, 255), [tip, l, r])
         sweep = pg.time.get_ticks() * 0.004
         pg.draw.line(surf, (80, 220, 255, 120), (half, half), (half + math.cos(sweep) * half, half + math.sin(sweep) * half), 2)
+        net = getattr(self.game, 'net', None)                # coéquipier : sur le radar, ou flèche au bord
+        if net is not None and net.connected and net.same_level():
+            mx, my = net.remote['x'] - px, net.remote['y'] - py
+            if abs(mx) < radius and abs(my) < radius:
+                net.mate_marker(surf, half + mx * cell, half + my * cell, 0.8, label=False)
+            else:
+                from playerskin import color_rgb
+                ang = math.atan2(my, mx)
+                ex, ey = half + math.cos(ang) * (half - 7), half + math.sin(ang) * (half - 7)
+                pg.draw.circle(surf, color_rgb(net.remote_color), (int(ex), int(ey)), 4)
         for npc in self.game.object_handler.npc_list:      # corps à fouiller (munitions)
             if not npc.alive and npc.loot and abs(npc.x - px) < radius and abs(npc.y - py) < radius:
                 pg.draw.circle(surf, (255, 210, 60), (int(half + (npc.x - px) * cell), int(half + (npc.y - py) * cell)), 2)
@@ -1822,6 +1832,10 @@ class ObjectRenderer:
         for npc in self.game.object_handler.npc_list:
             if npc.alive and npc.map_pos in explored:
                 pg.draw.circle(layer, (255, 30, 30), (ox + int(npc.x * grid), oy + int(npc.y * grid)), 3)
+        net = getattr(self.game, 'net', None)                # coéquipier sur la carte tactique
+        if net is not None and net.connected and net.same_level():
+            net.mate_marker(layer, ox + net.remote['x'] * grid, oy + net.remote['y'] * grid, 1.0, label=True,
+                            font=self.font_tiny)
         p = self.game.player
         px, py = ox + int(p.x * grid), oy + int(p.y * grid)
         pg.draw.circle(layer, (60, 255, 90), (px, py), 5)

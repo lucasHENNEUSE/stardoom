@@ -15,6 +15,8 @@ class Fireball(AnimatedSprite):
         self.speed = 0.0065  # cases / ms
         # visée légèrement anticipée sur le mouvement du joueur
         p = game.player
+        self.target = p                       # (en coop : peut être le coéquipier)
+        self.visual_only = False
         lead = math.hypot(p.x - pos[0], p.y - pos[1]) / (self.speed * 1000) * 0.5
         tx, ty = p.x + p.vx * lead * 1000, p.y + p.vy * lead * 1000
         self.angle = math.atan2(ty - pos[1], tx - pos[0])
@@ -27,6 +29,9 @@ class Fireball(AnimatedSprite):
         self.expired = False
         self.timer = 0
         self.life = 0
+        net = getattr(game, 'net', None)
+        if net is not None and net.host_synced():
+            net.send_fireball(self)
 
     def update(self):
         self.check_animation_time()
@@ -49,12 +54,13 @@ class Fireball(AnimatedSprite):
             self.expired = True
 
     def check_collision(self):
-        dist = math.hypot(self.game.player.x - self.x, self.game.player.y - self.y)
+        tgt = self.game.player if self.visual_only else self.target
+        dist = math.hypot(tgt.x - self.x, tgt.y - self.y)
         if dist < 0.45 or (int(self.x), int(self.y)) in self.game.map.world_map:
             self.hit = True
             self.image = self.explosion_image
-            if dist < 0.45:
-                self.game.player.get_damage(self.damage, source=(self.x, self.y))
+            if dist < 0.45 and not self.visual_only:
+                tgt.get_damage(self.damage, source=(self.x, self.y))
 
 
 # --- CLASSE DE BASE NPC ---
@@ -108,7 +114,35 @@ class NPC(AnimatedSprite):
     def update(self):
         self.check_animation_time()
         self.get_sprite()
+        net = getattr(self.game, 'net', None)
+        if net is not None and net.active:
+            if net.client_synced() and net.client_npc_update(self):
+                return                              # client : le monstre est piloté par l'hôte
+            if net.role == 'host' and self.alive:
+                d = net.remote_target_for(self)
+                if d is not None:                   # le coéquipier est plus proche : il devient la cible
+                    g = self.game
+                    real_p, real_pf, real_d = g.player, g.pathfinding, self.dist
+                    g.player, g.pathfinding, self.dist = net.proxy, net.remote_pathfinding(), d
+                    try:
+                        self.run_logic()
+                    finally:
+                        g.player, g.pathfinding = real_p, real_pf
+                        self.dist = real_d
+                    return
         self.run_logic()
+
+    def animate(self, images):
+        """(mémorise l'animation en cours : elle est envoyée au coéquipier)"""
+        if images is self.walk_images:
+            self.net_anim = 1
+        elif images is self.attack_images:
+            self.net_anim = 2
+        elif images is self.pain_images:
+            self.net_anim = 3
+        else:
+            self.net_anim = 0
+        super().animate(images)
 
     # ------------------------------------------------------------------ IA
     def alert(self):
@@ -195,6 +229,11 @@ class NPC(AnimatedSprite):
     def take_damage(self, damage, explosive=False):
         if not self.alive:
             return
+        net = getattr(self.game, 'net', None)
+        if net is not None and net.client_synced() and not getattr(self, '_net_from_remote', False):
+            net.send_hit(self, damage, explosive)
+            if damage >= self.health:
+                net.local_kill_t[id(self)] = pg.time.get_ticks()
         renderer = self.game.object_renderer
         p = self.game.player
         away = math.atan2(self.y - p.y, self.x - p.x)
@@ -364,6 +403,7 @@ class NPC(AnimatedSprite):
         now = pg.time.get_ticks()
         if self.animation_trigger and now - self.last_attack_time > self.COOLDOWN:
             self.last_attack_time = now
+            self.shots = getattr(self, 'shots', 0) + 1
             self.do_attack()
 
     def do_attack(self):

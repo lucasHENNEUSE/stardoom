@@ -100,6 +100,9 @@ class Missions:
         if lvl not in LEVEL_NEXT:              # étage intermédiaire (ex. rez-de-chaussée de l'asile) : pas de fin
             return
         if all(self.is_done(m) for m in ms) and lvl not in self.done_levels:
+            net = getattr(g, 'net', None)
+            if net is not None and not net.gate():      # coop : le coéquipier doit être là
+                return
             self.done_levels.add(lvl)
             g.complete_level(lvl)
 

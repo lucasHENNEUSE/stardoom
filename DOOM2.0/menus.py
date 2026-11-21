@@ -53,6 +53,7 @@ MENU_DESC = {
     'CHAPITRES': "Acceder directement a un chapitre ou a un niveau",
     'COMMANDES': "Toutes les touches : deplacements, armes, montre, jeep...",
     'TRESORS': "Ta collection d'objets maudits, caches dans les parois creuses",
+    'MULTIJOUEUR': "Cooperatif a deux joueurs, sur deux ordinateurs, en temps reel",
     'PARAMETRES': "Audio, controles, video, confort",
     'QUITTER': "Retourner sur la terre ferme",
 }
@@ -656,3 +657,188 @@ def _draw_confirm(self, screen, has_save, n_treasures, index):
 
 
 MenuUI.draw_confirm = _draw_confirm
+
+
+# =============================================================================
+#  ÉCRAN MULTIJOUEUR (coopératif à 2)
+# =============================================================================
+class Lobby:
+    ROWS = ['NOM', 'COULEUR', 'HEBERGER', 'IP', 'REJOINDRE', 'RETOUR']
+
+    def __init__(self, game):
+        self.game = game
+        self.row = 0
+        self.editing = None          # 'NOM' / 'IP' : saisie au clavier
+        self.rects = {}
+
+    def open(self):
+        self.row = 0
+        self.editing = None
+        self.game.mp_lobby = True
+
+    # ------------------------------------------------------------ actions
+    def colors(self):
+        from playerskin import COLOR_NAMES
+        return COLOR_NAMES
+
+    def cycle_color(self, d):
+        cs = self.colors()
+        o = self.game.options
+        i = cs.index(o['mp_color']) if o['mp_color'] in cs else 0
+        o['mp_color'] = cs[(i + d) % len(cs)]
+        o.save()
+
+    def activate(self, name):
+        g = self.game
+        net = g.net
+        if name == 'NOM' or name == 'IP':
+            self.editing = None if self.editing == name else name
+        elif name == 'COULEUR':
+            self.cycle_color(1)
+        elif name == 'HEBERGER':
+            if net.role == 'host' and net.connected:
+                self.launch()                       # coéquipier là : on choisit le chapitre
+            elif net.role != 'host':
+                net.host()
+        elif name == 'REJOINDRE':
+            g.options.save()
+            net.join(g.options['mp_ip'])
+        elif name == 'RETOUR':
+            if not net.connected:
+                net.close()
+            g.mp_lobby = False
+            g.menu_rects = []
+
+    def launch(self):
+        """Hôte : choisir le chapitre (puis la difficulté) ; le coéquipier suivra automatiquement."""
+        g = self.game
+        g.mp_lobby = False
+        g.chapter_menu_active = True
+        g.chapter_index = 0
+        g.menu_rects = []
+
+    # ------------------------------------------------------------ événements
+    def event(self, event):
+        g = self.game
+        o = g.options
+        if self.editing and event.type == pg.KEYDOWN:
+            key = 'mp_name' if self.editing == 'NOM' else 'mp_ip'
+            if event.key in (pg.K_RETURN, pg.K_ESCAPE, pg.K_TAB):
+                self.editing = None
+                o.save()
+            elif event.key == pg.K_BACKSPACE:
+                o[key] = o[key][:-1]
+            else:
+                ch = event.unicode
+                if self.editing == 'NOM':
+                    ok = ch.isalnum() or ch in ' -_'
+                else:
+                    ok = ch.isalnum() or ch in '.:-'
+                lim = 14 if self.editing == 'NOM' else 40
+                if ch and ok and len(o[key]) < lim:
+                    o[key] += ch.upper() if self.editing == 'NOM' else ch
+            return
+        if event.type == pg.MOUSEMOTION:
+            for i, name in enumerate(self.ROWS):
+                r = self.rects.get(name)
+                if r and r.collidepoint(event.pos):
+                    self.row = i
+        if event.type == pg.MOUSEBUTTONDOWN and event.button == 1:
+            for i, name in enumerate(self.ROWS):
+                r = self.rects.get(name)
+                if r and r.collidepoint(event.pos):
+                    self.row = i
+                    if name == 'COULEUR':
+                        self.cycle_color(-1 if event.pos[0] < r.centerx else 1)
+                    else:
+                        self.activate(name)
+        if event.type == pg.KEYDOWN:
+            if event.key in (pg.K_UP, pg.K_z, pg.K_w):
+                self.row = (self.row - 1) % len(self.ROWS)
+            elif event.key in (pg.K_DOWN, pg.K_s):
+                self.row = (self.row + 1) % len(self.ROWS)
+            elif event.key in (pg.K_LEFT, pg.K_q, pg.K_a) and self.ROWS[self.row] == 'COULEUR':
+                self.cycle_color(-1)
+            elif event.key in (pg.K_RIGHT, pg.K_d) and self.ROWS[self.row] == 'COULEUR':
+                self.cycle_color(1)
+            elif event.key in (pg.K_RETURN, pg.K_SPACE):
+                self.activate(self.ROWS[self.row])
+            elif event.key == pg.K_ESCAPE:
+                self.activate('RETOUR')
+            if g.sound.ui_blips and event.key in (pg.K_UP, pg.K_DOWN, pg.K_z, pg.K_s, pg.K_w):
+                g.sound.ui_blips[0].play()
+
+    # ------------------------------------------------------------ affichage
+    def draw(self, screen):
+        g = self.game
+        ui = g.menu_ui
+        net = g.net
+        o = g.options
+        from playerskin import player_views, color_rgb
+        ui.fx.update(g.clock.get_time() or 16)
+        ui.fx.draw_background(screen, None)
+        now = pg.time.get_ticks()
+        ui.glow_text(screen, ui.f_big, "MULTIJOUEUR  -  COOPERATIF", RED, (HALF_WIDTH, 36))
+        sub = ui.text(ui.f_sub, "2 JOUEURS  -  2 ORDINATEURS  -  EN TEMPS REEL", (200, 150, 140))
+        screen.blit(sub, sub.get_rect(center=(HALF_WIDTH, 68)))
+        # aperçu du soldat qui tourne sur lui-même, dans la couleur choisie
+        col = color_rgb(o['mp_color'])
+        views = player_views(o['mp_color'])
+        img = views[(now // 260) % 8]
+        h = 300
+        im = pg.transform.smoothscale(img, (int(img.get_width() * h / img.get_height()), h))
+        panel = pg.Rect(640, 96, 320, 360)
+        ui.holo_frame(screen, panel, col, alpha=150)
+        glow = pg.Surface((260, 60), pg.SRCALPHA)
+        pg.draw.ellipse(glow, (*col, 60), (0, 0, 260, 60))
+        screen.blit(glow, (panel.centerx - 130, panel.bottom - 70))
+        screen.blit(im, im.get_rect(midbottom=(panel.centerx, panel.bottom - 34)))
+        nm = ui.text(ui.f_head, o['mp_name'] or '...', col)
+        screen.blit(nm, nm.get_rect(center=(panel.centerx, panel.top + 26)))
+        # lignes de réglage
+        x0, y0, sp = 60, 112, 52
+        self.rects = {}
+        for i, name in enumerate(self.ROWS):
+            y = y0 + i * sp + (14 if i >= 2 else 0) + (14 if i >= 5 else 0)
+            sel = i == self.row
+            r = pg.Rect(x0, y, 540, 42)
+            self.rects[name] = r
+            ui.holo_frame(screen, r, RED if sel else RED_DIM, alpha=170 if sel else 110)
+            label = {'NOM': 'NOM', 'COULEUR': 'COULEUR', 'HEBERGER': 'HEBERGER UNE PARTIE',
+                     'IP': "IP DE L'HOTE", 'REJOINDRE': 'REJOINDRE LA PARTIE', 'RETOUR': 'RETOUR'}[name]
+            if name == 'HEBERGER' and net.role == 'host' and net.connected:
+                label = "CHOISIR LE CHAPITRE ET LANCER"
+            lt = ui.text(ui.f_desc, label, (255, 255, 255) if sel else (190, 180, 170))
+            screen.blit(lt, (r.left + 16, r.centery - lt.get_height() // 2))
+            if name in ('NOM', 'IP'):
+                val = o['mp_name'] if name == 'NOM' else o['mp_ip']
+                cur = '_' if self.editing == name and (now // 400) % 2 == 0 else ''
+                vt = ui.text(ui.f_hud_big, val + cur, AMBER if self.editing == name else BONE)
+                screen.blit(vt, (r.left + 200, r.centery - vt.get_height() // 2))
+                if sel and not self.editing:
+                    ht = ui.text(ui.f_hud, "ENTREE : MODIFIER", CYAN_DIM)
+                    screen.blit(ht, ht.get_rect(midright=(r.right - 12, r.centery)))
+            if name == 'COULEUR':
+                cx = r.left + 330
+                pg.draw.polygon(screen, BONE, [(cx - 120, r.centery), (cx - 108, r.centery - 8), (cx - 108, r.centery + 8)])
+                pg.draw.polygon(screen, BONE, [(cx + 120, r.centery), (cx + 108, r.centery - 8), (cx + 108, r.centery + 8)])
+                pg.draw.rect(screen, col, (cx - 96, r.centery - 10, 20, 20))
+                ct = ui.text(ui.f_hud_big, o['mp_color'], col)
+                screen.blit(ct, ct.get_rect(midleft=(cx - 66, r.centery)))
+        # état de la connexion
+        box = pg.Rect(60, 462, 900, 64)
+        ui.holo_frame(screen, box, CYAN, alpha=160)
+        if net.role == 'host':
+            from net import local_ips, PORT
+            line1 = "TON ADRESSE : " + "   ".join(local_ips()) + f"   (port {PORT})"
+        elif net.role == 'client':
+            line1 = "CONNEXION A " + o['mp_ip']
+        else:
+            line1 = "L'un HEBERGE, l'autre entre l'IP de l'hote puis REJOINT (meme reseau, ou VPN type Radmin / ZeroTier)."
+        screen.blit(ui.text(ui.f_desc_s, line1, (220, 230, 235)), (box.left + 16, box.top + 10))
+        st = net.status or "Pas connecte."
+        c = (120, 255, 160) if net.connected else AMBER
+        if (not net.connected) and net.role and (now // 500) % 2 == 0:
+            st += "  ."
+        screen.blit(ui.text(ui.f_desc, st, c), (box.left + 16, box.top + 34))
+        g.menu_rects = []
