@@ -201,6 +201,7 @@ class Game:
         self.net = Session(self)
         self.lobby = Lobby(self)
         self.mp_lobby = False
+        self.arena = None                           # mode ARENE (match à mort par manches), voir arena.py
         from cinema import Prologue
         self.prologue = None                        # (cinématique d'ouverture retirée : le menu s'ouvre direct)
         self.intro = None
@@ -825,7 +826,7 @@ class Game:
 
     def save_game(self, level=None):
         """Sauvegarde automatique au dernier point de passage (reprise via CONTINUER)."""
-        if getattr(self, 'prewarming', False) or not hasattr(self, 'player'):
+        if getattr(self, 'prewarming', False) or not hasattr(self, 'player') or self.arena is not None:
             return
         if level is None and (self.menu_active or self.loading_active or self.intro_active or self.helmet_active
                               or self.story or self.difficulty_menu_active or self.chapter_menu_active):
@@ -997,6 +998,9 @@ class Game:
         self.object_renderer.notify("TON COEQUIPIER T'A RELEVE", (120, 255, 160), big=True)
 
     def on_player_death(self):
+        if self.arena is not None:                  # arène : on devient spectateur jusqu'à la manche suivante
+            self.arena.local_died()
+            return
         self.holo.close_now()
         if not self.dead:
             self.dead = True
@@ -1044,6 +1048,8 @@ class Game:
 
     def objective_target(self):
         """Position (x, y) et nom de la prochaine étape, pour le marqueur d'objectif."""
+        if self.arena is not None:
+            return None                             # arène : pas d'objectif, juste survivre
         p = self.player
         gmap = self.map
         if gmap.cfg.get('missions'):
@@ -1306,6 +1312,9 @@ class Game:
             self.raycasting.update()
             self.object_handler.update()
             self.net.update_remote_sprite()
+            if self.arena is not None:
+                self.arena.pre_update()
+                self.arena.update()
             self.map.update(self.delta_time)
             self.pathfinding.update()
             self.object_renderer.draw()
@@ -1318,6 +1327,8 @@ class Game:
             s.get_sprite()
         for n in self.object_handler.npc_list:
             n.get_sprite()
+        if self.arena is not None:
+            self.arena.update_avatars()
         self.object_renderer.draw()
         self.weapon.draw()
         self.object_renderer.draw_hud_layer()
@@ -1419,6 +1430,9 @@ class Game:
         self.intro = None
         self.intro_active = False
         pg.mixer.music.stop()
+        self.net.sync_then('intro1', self.begin_helmet)     # coop : les deux joueurs partent ensemble
+
+    def begin_helmet(self):
         self.sound.play_theme()
         self.sound.start_ambience()
         # le soldat enfile son casque avant de partir
@@ -1672,6 +1686,8 @@ class Game:
         elif index == 2:
             self.options_menu.open(from_pause=True)
         elif index == 3:
+            if self.arena is not None:
+                self.arena.leave()
             self.paused = False
             self.menu_active = True
             self.main_index = 0
@@ -1744,6 +1760,7 @@ class Game:
 
     def back_to_menu(self):
         self.story = None
+        self.net.waiting = None
         if self.ship:
             self.ship.stop()
             self.ship = None
@@ -1844,7 +1861,7 @@ class Game:
                 self.options_menu.handle_event(event)
                 continue
 
-            if self.is_transiting:
+            if self.is_transiting or self.net.waiting is not None:
                 continue
 
             # --- récit entre les chapitres / pilotage du vaisseau
@@ -1859,6 +1876,8 @@ class Game:
                 self.handle_chapter_menu(event)
                 continue
 
+            if self.arena is not None and not self.paused and self.arena.handle_event(event):
+                continue
             if event.type == pg.KEYDOWN and event.key == pg.K_ESCAPE and self.helmet_active:
                 self.end_helmet()
                 continue
@@ -2126,13 +2145,18 @@ class Game:
             self.player.check_interaction()
         elif not self.dead and not self.victory:
             self.player.update()
-            self.check_stairs()
+            if self.arena is None:
+                self.check_stairs()
+        if self.arena is not None:
+            self.arena.pre_update()
         self.update_gate_fx()
         self.update_portal_hum()
         self.raycasting.update()
         self.pathfinding.update()
         self.object_handler.update()
         self.net.update_remote_sprite()
+        if self.arena is not None:
+            self.arena.update()
         self.weapon.update()
         self.map.update(self.delta_time)
         self.airlocks.update(self.delta_time)
@@ -2140,13 +2164,20 @@ class Game:
         self.holo.update(self.delta_time)
         if not self.dead and not self.victory and not self.story:
             self.hazards.update(self.delta_time)
-            self.missions.check()
+            if self.arena is None:
+                self.missions.check()
 
     def frame(self):
         """Une image du jeu (événements, logique, rendu)."""
         self.check_events()
         self.apply_cursor()
         self.net.poll()
+        if self.net.waiting is not None:            # coop : on attend que le coéquipier ait fini de lire
+            self.net.draw_wait(self.screen)
+            pg.display.flip()
+            self.clock.tick(60)
+            self.delta_time = 0
+            return
         if self.mp_lobby:
             self.lobby.draw(self.screen)
             pg.display.flip()
@@ -2245,13 +2276,16 @@ class Game:
                 self.weapon.update_weld_sound(False)
                 if self.driving and self.driving.inside:
                     self.driving.draw_cockpit(self.screen)
-            elif not self.holo.visible:                 # (la main tient la montre)
+            elif not self.holo.visible and not (self.arena and not self.arena.my_alive):   # (la main tient la montre)
                 self.weapon.draw()
             else:
                 self.weapon.update_weld_sound(False)
             self.object_renderer.draw_hud_layer()
-            self.missions.draw(self.screen)
+            if self.arena is None:
+                self.missions.draw(self.screen)
             self.net.draw_overlay(self.screen)
+            if self.arena is not None:
+                self.arena.draw(self.screen)
             self.hazards.draw(self.screen)
             self.airlocks.draw(self.screen)
             self.draw_elevator_hud()

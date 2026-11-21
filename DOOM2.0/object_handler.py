@@ -328,6 +328,8 @@ class ObjectHandler:
         for b in self.barrels:
             if b.alive and math.hypot(b.x - x, b.y - y) < radius:
                 b.take_damage(100, delay=random.randint(120, 260))
+        if getattr(game, 'arena', None) is not None:
+            game.arena.explosion(x, y, radius, damage)
         self.alert_noise(16)
 
     # ---------------------------------------------------------- décors
@@ -458,7 +460,7 @@ class ObjectHandler:
     def update_waves(self):
         """Monde extérieur : la zone grouille de monstres, il en arrive sans cesse (hors de vue)."""
         waves = self.game.map.cfg.get('waves')
-        if not waves:
+        if not waves or getattr(self.game, 'arena', None) is not None:
             return
         if waves.get('after') and 'm:' + waves['after'] not in self.game.map.progress:
             return                              # (vagues déclenchées par une mission : l'évacuation)
@@ -504,6 +506,8 @@ class ObjectHandler:
             npc.update()
 
     def add_npc(self, npc):
+        if getattr(self.game, 'arena', None) is not None and getattr(self, 'ready', False):
+            return                                  # arène : aucun monstre
         net = getattr(self.game, 'net', None)
         if net is not None and getattr(self, 'ready', False) and self.game.object_handler is self:
             if net.client_synced():

@@ -1314,7 +1314,7 @@ class ObjectRenderer:
                 if name in w.unlocked_weapons:
                     c = self.CYAN if name == w.current_weapon else self.CYAN_DIM
                     pg.draw.rect(screen, c, (x0 + 180 + i * 16, y0 + 10, 11, 22), 0 if name == w.current_weapon else 1)
-        if self.hud_on('objective'):
+        if self.hud_on('objective') and getattr(game, 'arena', None) is None:
             screen.blit(self.panel_obj, (14, 12))
             screen.blit(self.mono('OBJECTIF', self.CYAN, self.font_mono_small), (24, 16))
             screen.blit(self.text(self.font_small, game.current_objective()[11:] if game.current_objective().startswith('OBJECTIF')
@@ -1793,6 +1793,8 @@ class ObjectRenderer:
         self.screen.blit(surf, (WIDTH - size - 12, 10))
         oh = self.game.object_handler
         total = len(oh.npc_list)
+        if getattr(self.game, 'arena', None) is not None:
+            return                                      # arène : pas de monstres à compter
         txt = self.mono(f"CIBLES {total - oh.alive_count()}/{total}", (255, 120, 110), self.font_mono_small)
         self.screen.blit(txt, txt.get_rect(topright=(WIDTH - 14, size + 16)))
 

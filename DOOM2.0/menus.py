@@ -53,7 +53,7 @@ MENU_DESC = {
     'CHAPITRES': "Acceder directement a un chapitre ou a un niveau",
     'COMMANDES': "Toutes les touches : deplacements, armes, montre, jeep...",
     'TRESORS': "Ta collection d'objets maudits, caches dans les parois creuses",
-    'MULTIJOUEUR': "Cooperatif a deux joueurs, sur deux ordinateurs, en temps reel",
+    'MULTIJOUEUR': "Cooperatif a deux, ou ARENE : match a mort par manches contre ton ami et des bots",
     'PARAMETRES': "Audio, controles, video, confort",
     'QUITTER': "Retourner sur la terre ferme",
 }
@@ -663,13 +663,61 @@ MenuUI.draw_confirm = _draw_confirm
 #  ÉCRAN MULTIJOUEUR (coopératif à 2)
 # =============================================================================
 class Lobby:
-    ROWS = ['NOM', 'COULEUR', 'HEBERGER', 'IP', 'REJOINDRE', 'RETOUR']
+    COOP_ROWS = ['NOM', 'COULEUR', 'MODE', 'HEBERGER', 'IP', 'REJOINDRE', 'RETOUR']
+    ARENA_ROWS = ['NOM', 'COULEUR', 'MODE', 'CARTE', 'BOTS', 'NIVEAU', 'MANCHES', 'HEBERGER', 'IP', 'REJOINDRE',
+                  'LANCER', 'RETOUR']
+    CYCLE = ('COULEUR', 'MODE', 'CARTE', 'BOTS', 'NIVEAU', 'MANCHES')       # gauche / droite pour changer
 
     def __init__(self, game):
         self.game = game
         self.row = 0
         self.editing = None          # 'NOM' / 'IP' : saisie au clavier
         self.rects = {}
+        self.mode = 'COOPERATIF'     # ou 'ARENE' (match à mort par manches, voir arena.py)
+        self.map_i = 0
+        self.bots = 3
+        self.skill_i = 1
+        self.rounds = 5
+
+    @property
+    def ROWS(self):
+        return self.ARENA_ROWS if self.mode == 'ARENE' else self.COOP_ROWS
+
+    def cycle(self, name, d):
+        from arena import ARENA_MAPS, BOT_LEVELS
+        if name == 'COULEUR':
+            self.cycle_color(d)
+        elif name == 'MODE':
+            self.mode = 'ARENE' if self.mode == 'COOPERATIF' else 'COOPERATIF'
+            self.row = min(self.row, len(self.ROWS) - 1)
+        elif name == 'CARTE':
+            self.map_i = (self.map_i + d) % len(ARENA_MAPS)
+        elif name == 'BOTS':
+            from playerskin import COLOR_NAMES
+            self.bots = (self.bots + d) % (len(COLOR_NAMES) - 1)     # une couleur libre par bot (2 joueurs)
+        elif name == 'NIVEAU':
+            self.skill_i = (self.skill_i + d) % len(BOT_LEVELS)
+        elif name == 'MANCHES':
+            opts = [3, 5, 7, 10, 15]
+            i = opts.index(self.rounds) if self.rounds in opts else 1
+            self.rounds = opts[(i + d) % len(opts)]
+        if self.game.sound.ui_blips:
+            self.game.sound.ui_blips[0].play()
+
+    def launch_arena(self):
+        """Hôte (ou joueur seul) : lance l'ARENE avec les réglages choisis."""
+        from arena import ARENA_MAPS, BOT_LEVELS, start_host
+        g = self.game
+        net = g.net
+        if net.role == 'client':
+            net.status = "C'est l'hote qui choisit la carte et lance l'arene."
+            return
+        if not net.connected and self.bots == 0:
+            self.bots = 1                       # seul : il faut au moins un adversaire
+        cfg = {'lvl': ARENA_MAPS[self.map_i], 'bots': self.bots, 'skill': BOT_LEVELS[self.skill_i],
+               'rounds': self.rounds}
+        g.sound.npc_shot.play()
+        start_host(g, cfg)
 
     def open(self):
         self.row = 0
@@ -693,11 +741,16 @@ class Lobby:
         net = g.net
         if name == 'NOM' or name == 'IP':
             self.editing = None if self.editing == name else name
-        elif name == 'COULEUR':
-            self.cycle_color(1)
+        elif name in self.CYCLE:
+            self.cycle(name, 1)
+        elif name == 'LANCER':
+            self.launch_arena()
         elif name == 'HEBERGER':
             if net.role == 'host' and net.connected:
-                self.launch()                       # coéquipier là : on choisit le chapitre
+                if self.mode == 'ARENE':
+                    self.launch_arena()
+                else:
+                    self.launch()                   # coéquipier là : on choisit le chapitre
             elif net.role != 'host':
                 net.host()
         elif name == 'REJOINDRE':
@@ -748,8 +801,8 @@ class Lobby:
                 r = self.rects.get(name)
                 if r and r.collidepoint(event.pos):
                     self.row = i
-                    if name == 'COULEUR':
-                        self.cycle_color(-1 if event.pos[0] < r.centerx else 1)
+                    if name in self.CYCLE:
+                        self.cycle(name, -1 if event.pos[0] < r.centerx else 1)
                     else:
                         self.activate(name)
         if event.type == pg.KEYDOWN:
@@ -757,10 +810,10 @@ class Lobby:
                 self.row = (self.row - 1) % len(self.ROWS)
             elif event.key in (pg.K_DOWN, pg.K_s):
                 self.row = (self.row + 1) % len(self.ROWS)
-            elif event.key in (pg.K_LEFT, pg.K_q, pg.K_a) and self.ROWS[self.row] == 'COULEUR':
-                self.cycle_color(-1)
-            elif event.key in (pg.K_RIGHT, pg.K_d) and self.ROWS[self.row] == 'COULEUR':
-                self.cycle_color(1)
+            elif event.key in (pg.K_LEFT, pg.K_q, pg.K_a) and self.ROWS[self.row] in self.CYCLE:
+                self.cycle(self.ROWS[self.row], -1)
+            elif event.key in (pg.K_RIGHT, pg.K_d) and self.ROWS[self.row] in self.CYCLE:
+                self.cycle(self.ROWS[self.row], 1)
             elif event.key in (pg.K_RETURN, pg.K_SPACE):
                 self.activate(self.ROWS[self.row])
             elif event.key == pg.K_ESCAPE:
@@ -778,8 +831,10 @@ class Lobby:
         ui.fx.update(g.clock.get_time() or 16)
         ui.fx.draw_background(screen, None)
         now = pg.time.get_ticks()
-        ui.glow_text(screen, ui.f_big, "MULTIJOUEUR  -  COOPERATIF", RED, (HALF_WIDTH, 36))
-        sub = ui.text(ui.f_sub, "2 JOUEURS  -  2 ORDINATEURS  -  EN TEMPS REEL", (200, 150, 140))
+        arena = self.mode == 'ARENE'
+        ui.glow_text(screen, ui.f_big, "MULTIJOUEUR  -  " + ("ARENE" if arena else "COOPERATIF"), RED, (HALF_WIDTH, 36))
+        sub = ui.text(ui.f_sub, "CHACUN POUR SOI  -  MANCHES, ARGENT, ARMES, BOTS" if arena else
+                      "2 JOUEURS  -  2 ORDINATEURS  -  EN TEMPS REEL", (200, 150, 140))
         screen.blit(sub, sub.get_rect(center=(HALF_WIDTH, 68)))
         # aperçu du soldat qui tourne sur lui-même, dans la couleur choisie
         col = color_rgb(o['mp_color'])
@@ -796,18 +851,26 @@ class Lobby:
         nm = ui.text(ui.f_head, o['mp_name'] or '...', col)
         screen.blit(nm, nm.get_rect(center=(panel.centerx, panel.top + 26)))
         # lignes de réglage
-        x0, y0, sp = 60, 112, 52
+        from arena import ARENA_MAPS, BOT_LEVELS
+        from map import LEVELS
+        if arena:
+            x0, y0, sp, rh = 60, 86, 33, 29
+        else:
+            x0, y0, sp, rh = 60, 100, 46, 38
         self.rects = {}
         for i, name in enumerate(self.ROWS):
-            y = y0 + i * sp + (14 if i >= 2 else 0) + (14 if i >= 5 else 0)
+            y = y0 + i * sp + (0 if arena else (10 if i >= 3 else 0) + (10 if i >= 6 else 0))
             sel = i == self.row
-            r = pg.Rect(x0, y, 540, 42)
+            r = pg.Rect(x0, y, 540, rh)
             self.rects[name] = r
             ui.holo_frame(screen, r, RED if sel else RED_DIM, alpha=170 if sel else 110)
             label = {'NOM': 'NOM', 'COULEUR': 'COULEUR', 'HEBERGER': 'HEBERGER UNE PARTIE',
-                     'IP': "IP DE L'HOTE", 'REJOINDRE': 'REJOINDRE LA PARTIE', 'RETOUR': 'RETOUR'}[name]
+                     'IP': "IP DE L'HOTE", 'REJOINDRE': 'REJOINDRE LA PARTIE', 'RETOUR': 'RETOUR',
+                     'MODE': 'MODE', 'CARTE': 'CARTE', 'BOTS': 'BOTS', 'NIVEAU': 'NIVEAU DES BOTS',
+                     'MANCHES': 'MANCHES A GAGNER',
+                     'LANCER': "LANCER L'ARENE" if net.connected else "LANCER SEUL CONTRE LES BOTS"}[name]
             if name == 'HEBERGER' and net.role == 'host' and net.connected:
-                label = "CHOISIR LE CHAPITRE ET LANCER"
+                label = "LANCER L'ARENE" if arena else "CHOISIR LE CHAPITRE ET LANCER"
             lt = ui.text(ui.f_desc, label, (255, 255, 255) if sel else (190, 180, 170))
             screen.blit(lt, (r.left + 16, r.centery - lt.get_height() // 2))
             if name in ('NOM', 'IP'):
@@ -825,8 +888,19 @@ class Lobby:
                 pg.draw.rect(screen, col, (cx - 96, r.centery - 10, 20, 20))
                 ct = ui.text(ui.f_hud_big, o['mp_color'], col)
                 screen.blit(ct, ct.get_rect(midleft=(cx - 66, r.centery)))
+            if name in ('MODE', 'CARTE', 'BOTS', 'NIVEAU', 'MANCHES'):
+                val = {'MODE': self.mode,
+                       'CARTE': LEVELS[ARENA_MAPS[self.map_i]]['name'][:30],
+                       'BOTS': str(self.bots),
+                       'NIVEAU': BOT_LEVELS[self.skill_i],
+                       'MANCHES': str(self.rounds)}[name]
+                cx = r.left + 360
+                pg.draw.polygon(screen, BONE, [(cx - 170, r.centery), (cx - 160, r.centery - 7), (cx - 160, r.centery + 7)])
+                pg.draw.polygon(screen, BONE, [(cx + 170, r.centery), (cx + 160, r.centery - 7), (cx + 160, r.centery + 7)])
+                vt = ui.text(ui.f_hud if name == 'CARTE' else ui.f_hud_big, val, AMBER if sel else BONE)
+                screen.blit(vt, vt.get_rect(center=(cx, r.centery)))
         # état de la connexion
-        box = pg.Rect(60, 462, 900, 64)
+        box = pg.Rect(60, 492, 900, 62) if arena else pg.Rect(60, 470, 900, 64)
         ui.holo_frame(screen, box, CYAN, alpha=160)
         if net.role == 'host':
             from net import local_ips, PORT
@@ -835,10 +909,10 @@ class Lobby:
             line1 = "CONNEXION A " + o['mp_ip']
         else:
             line1 = "L'un HEBERGE, l'autre entre l'IP de l'hote puis REJOINT (meme reseau, ou VPN type Radmin / ZeroTier)."
-        screen.blit(ui.text(ui.f_desc_s, line1, (220, 230, 235)), (box.left + 16, box.top + 10))
+        screen.blit(ui.text(ui.f_desc_s, line1, (220, 230, 235)), (box.left + 16, box.top + 8))
         st = net.status or "Pas connecte."
         c = (120, 255, 160) if net.connected else AMBER
         if (not net.connected) and net.role and (now // 500) % 2 == 0:
             st += "  ."
-        screen.blit(ui.text(ui.f_desc, st, c), (box.left + 16, box.top + 34))
+        screen.blit(ui.text(ui.f_desc, st, c), (box.left + 16, box.top + 32))
         g.menu_rects = []

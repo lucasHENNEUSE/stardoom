@@ -56,6 +56,8 @@ class Player:
 
     # ----------------------------------------------------------------- santé
     def recover_health(self):
+        if getattr(self.game, 'arena', None) is not None:
+            return                                  # arène : pas de régénération
         cap = self.game.object_handler.diff['regen_cap']
         now = pg.time.get_ticks()
         if self.health < cap and now - self.last_damage_time > 4000 and now - self.regen_timer > 500:
@@ -171,6 +173,9 @@ class Player:
 
         spread = {'shotgun': 46, 'plasma': 22}.get(current, 10)
         spread *= 1 - 0.65 * self.ads                       # en visée : tir bien plus précis
+        if getattr(self.game, 'arena', None) is not None:   # arène : on vise les autres joueurs et les bots
+            self.game.arena.player_shot(current, spread, weapon.damage)
+            return
         target = self.find_target(spread)
         if target:
             if current == 'shotgun':
@@ -247,6 +252,9 @@ class Player:
         snd = game.sound
         if getattr(snd, 'slash', None):
             snd.slash.play()
+        if getattr(game, 'arena', None) is not None:
+            game.arena.player_melee()
+            return
         best = None
         for n in game.object_handler.npc_list:
             if not n.alive:
@@ -439,6 +447,8 @@ class Player:
 
     def interact(self):
         game = self.game
+        if getattr(game, 'arena', None) is not None:
+            return                                  # arène : ni escaliers, ni leviers, ni missions
         if getattr(game, 'driving', None):              # au volant : E = descendre
             game.driving.exit()
             return
@@ -837,6 +847,14 @@ class Player:
                 self.vy = 0
 
     def update(self):
+        arena = getattr(self.game, 'arena', None)
+        if arena is not None and not arena.can_act():   # arène : phase d'achat, magasin ouvert ou mort
+            if arena.my_alive and not arena.shop_open:
+                self.mouse_control()                    # (on peut regarder autour de soi)
+            self.vx = self.vy = 0.0
+            self.moving = self.sprinting = False
+            self.update_height()
+            return
         self.mouse_control()
         self.movement()
         self.update_height()

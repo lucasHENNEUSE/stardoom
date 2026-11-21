@@ -13,6 +13,8 @@ Messages : lignes JSON sur une connexion TCP (sans délai de Nagle).
 - dmg            : un monstre de l'hôte a touché le client
 - fb             : une boule de feu tirée par un monstre (affichage chez le client)
 - prog (2/s)     : avancement du niveau (leviers, herses, missions, portes, objets) mis en commun
+- ready          : j'ai fini de lire le récit -> les deux joueurs lancent le niveau en même temps
+- astart, around, ast, ahit... : mode ARENE (match à mort), voir arena.py
 """
 import json
 import math
@@ -145,6 +147,9 @@ class Session:
         self.gate_msg_t = 0
         self.t_ship = 0
         self.ship_remote = None     # hôte : viseur et tir du coéquipier ; client : état du vaisseau
+        self.ready_remote = set()   # étapes (récits) que le coéquipier a fini de lire
+        self.waiting = None         # (clé, suite) : on attend le coéquipier avant de lancer le niveau
+        self.wait_font = None
 
     # ------------------------------------------------------------ règles du coopératif
     NEAR = 5.0
@@ -275,14 +280,62 @@ class Session:
         self.link = self.server = None
         self.role = None
         self.remote = None
+        self.ready_remote = set()
+        self.release_wait()
         self.sprite = None
         self.status = ''
 
     # ------------------------------------------------------------ lancement
     def on_start_chapter(self, chapter, level, difficulty):
         """Appelé par le jeu quand l'hôte lance un chapitre : le client suit."""
+        self.waiting = None
+        self.ready_remote.clear()
         if self.role == 'host' and self.connected:
             self.link.send({'t': 'start', 'ch': chapter, 'lvl': level, 'diff': difficulty})
+
+    # ------------------------------------------------------------ attente entre deux niveaux
+    def sync_then(self, key, then):
+        """Fin d'un récit : la suite (lancement du niveau) n'a lieu que quand les DEUX joueurs ont fini
+        de lire. Celui qui a fini le premier reste bloqué sur un écran d'attente."""
+        if not self.connected:
+            then()
+            return
+        self.link.send({'t': 'ready', 'k': key})
+        if key in self.ready_remote:
+            self.ready_remote.discard(key)
+            then()
+        else:
+            self.waiting = (key, then)
+            self.wait_t = pg.time.get_ticks()
+
+    def partner_ready(self, key):
+        return key in self.ready_remote
+
+    def release_wait(self):
+        """Lève l'attente et lance la suite (coéquipier prêt, ou connexion perdue)."""
+        w, self.waiting = self.waiting, None
+        if w is not None:
+            w[1]()
+
+    def draw_wait(self, screen):
+        if self.wait_font is None:
+            self.wait_font = (pg.font.SysFont('Arial', 34, bold=True), pg.font.SysFont('Arial', 19, bold=True))
+        big, small = self.wait_font
+        now = pg.time.get_ticks()
+        screen.fill((6, 4, 8))
+        for i in range(12):                                   # petit anneau qui tourne
+            a = now * 0.004 + i * math.tau / 12
+            k = (i / 12)
+            c = int(60 + 180 * k)
+            pg.draw.circle(screen, (c, c // 4, c // 6),
+                           (int(HALF_WIDTH + math.cos(a) * 34), int(HALF_HEIGHT - 70 + math.sin(a) * 34)), 4)
+        dots = '.' * (1 + (now // 400) % 3)
+        name = (self.remote_name or 'TON COEQUIPIER').upper()
+        t = big.render(f"EN ATTENTE DE {name}{dots}", True, (230, 200, 120))
+        screen.blit(t, t.get_rect(center=(HALF_WIDTH, HALF_HEIGHT + 10)))
+        t = small.render("Ton coequipier lit encore le recit. Le niveau commencera pour vous deux en meme temps.",
+                         True, (160, 150, 150))
+        screen.blit(t, t.get_rect(center=(HALF_WIDTH, HALF_HEIGHT + 56)))
 
     # ------------------------------------------------------------ boucle
     def poll(self):
@@ -305,6 +358,8 @@ class Session:
                 self.handle(m)
             except Exception as e:                  # un message bizarre ne doit pas planter le jeu
                 print("[reseau] message ignore :", m.get('t'), e)
+        if self.waiting is not None and not self.connected:
+            self.release_wait()                     # coéquipier parti : on n'attend plus
         if not self.connected or not self.in_game():
             return
         now = pg.time.get_ticks()
@@ -399,6 +454,18 @@ class Session:
                 self.status = "Versions du jeu differentes : mettez-vous a jour tous les deux"
             elif self.role == 'host':
                 self.status = f"{self.remote_name} a rejoint la partie ! Lance un chapitre."
+        elif t == 'ready':
+            k = m.get('k')
+            if self.waiting is not None and self.waiting[0] == k:
+                self.release_wait()
+            else:
+                self.ready_remote.add(k)
+        elif t == 'astart' and self.role == 'client':           # l'hôte lance l'ARENE
+            from arena import start_client
+            start_client(g, m['cfg'], m['r'])
+        elif t in self.ARENA_MSGS:
+            if getattr(g, 'arena', None) is not None:
+                g.arena.on_msg(m)
         elif t == 'start' and self.role == 'client':
             self.client_start(m['ch'], m.get('lvl'), m.get('diff', 'MEDIUM'))
         elif t == 'state':
@@ -464,10 +531,20 @@ class Session:
         if g.chapter == chapter and level is None and g.in_gameplay() and g.current_level in __import__('map').CHAPTER_LEVELS.get(chapter, []):
             return
         g.story = None
+        self.waiting = None
+        self.ready_remote.clear()
         g.new_game(difficulty, chapter=chapter)
         g.sound.stop_ambience()
         pg.mixer.music.stop()
-        g.start_chapter(chapter, level=level)
+        if level is not None:                       # accès direct à un niveau : pas de récit
+            g.start_chapter(chapter, level=level)
+        elif chapter == 1:                          # comme l'hôte : consignes, intro, puis casque
+            g.loading_active = True
+            g.loading_start_time = pg.time.get_ticks()
+            g.menu_ui.controls_t = 0
+        else:                                       # comme l'hôte : récit d'ouverture du chapitre
+            from campaign import CHAPTER_INTRO
+            g.start_story(CHAPTER_INTRO[chapter], lambda ch=chapter: g.start_chapter(ch))
 
     def on_remote_fire(self, m):
         g = self.game
@@ -648,7 +725,11 @@ class Session:
             surf.blit(t, (x + k + 4, y - t.get_height() // 2))
 
     # ------------------------------------------------------------ affichage de l'autre joueur
+    ARENA_MSGS = ('around', 'ast', 'ahit', 'admg', 'adie', 'akill', 'abuy', 'agive', 'aboom', 'aend', 'aquit')
+
     def update_remote_sprite(self):
+        if getattr(self.game, 'arena', None) is not None:
+            return                                  # arène : l'autre joueur est dessiné par l'arène
         if not self.same_level():
             return
         if self.remote.get('drv') or self.remote.get('pas'):      # il est dans la jeep : on voit la jeep
@@ -662,7 +743,7 @@ class Session:
 
     def draw_overlay(self, screen):
         """Nom et santé de l'autre joueur au-dessus de sa tête, état de la connexion."""
-        if not self.active or not self.in_game():
+        if not self.active or not self.in_game() or getattr(self.game, 'arena', None) is not None:
             return
         g = self.game
         r = g.object_renderer

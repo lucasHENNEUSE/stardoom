@@ -291,6 +291,7 @@ class Story:
         self.grain = self._make_grain()
         self.vignette = self._make_vignette()
         self.flicker_until = 0
+        self.sync_key = 'story:' + '|'.join(str(pg_.get('title', '')) for pg_ in pages)
         self.page_started()
 
     # ------------------------------------------------------------ ambiance
@@ -445,7 +446,7 @@ class Story:
             if self.voice_ch:
                 self.voice_ch.fadeout(400)
             self.game.story = None
-            self.on_done()
+            self.game.net.sync_then(self.sync_key, self.on_done)    # coop : on attend l'autre lecteur
 
     def handle_event(self, event):
         if event.type == pg.KEYDOWN and event.key == pg.K_ESCAPE:
@@ -580,6 +581,11 @@ class Story:
             more = "ENTREE : continuer" if self.index < len(self.pages) - 1 else "ENTREE : commencer"
             h = self.small.render(more + "      ECHAP : passer", True, (150, 140, 140))
             screen.blit(h, h.get_rect(bottomright=(WIDTH - 20, HEIGHT - 12)))
+        net = self.game.net
+        if net.connected and net.partner_ready(self.sync_key) and (now // 700) % 2 == 0:
+            w = self.small.render(f"{(net.remote_name or 'TON COEQUIPIER').upper()} T'ATTEND  -  ECHAP : passer",
+                                  True, (255, 200, 90))
+            screen.blit(w, w.get_rect(topright=(WIDTH - 20, 14)))
         dots = "  ".join("o" if i == self.index else "." for i in range(len(self.pages)))
         d = self.small.render(dots, True, (140, 120, 120))
         screen.blit(d, d.get_rect(midbottom=(HALF_WIDTH, HEIGHT - 12)))
