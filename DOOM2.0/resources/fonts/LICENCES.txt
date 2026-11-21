@@ -1,0 +1,4 @@
+Polices embarquées (libres de redistribution) :
+- titre.ttf  = Liberation Sans Narrow Bold (SIL Open Font License 1.1, Red Hat)
+- hud.ttf    = DejaVu Sans Mono Bold (licence libre DejaVu / Bitstream Vera)
+- texte.ttf  = DejaVu Sans Bold (licence libre DejaVu / Bitstream Vera)
