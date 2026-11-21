@@ -1,0 +1,3 @@
+# environnement Python local (336 Mo, contient des fichiers > 100 Mo refuses par GitHub)
+.venv/
+__pycache__/
