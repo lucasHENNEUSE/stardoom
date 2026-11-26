@@ -202,6 +202,15 @@ class Game:
         self.lobby = Lobby(self)
         self.mp_lobby = False
         self.arena = None                           # mode ARENE (match à mort par manches), voir arena.py
+        self.bonus = None                           # niveau bonus : l'arène des champions (bonus.py)
+        self.cutscene = None                        # cinématique jouée dans le moteur (entrée dans l'arène)
+        self.bonus_wave = 0
+        from scope import Scope
+        self.scope = Scope(self)                    # lunette du fusil de précision (vrai zoom)
+        from wheel import WeaponWheel
+        from fx3d import FX3D
+        self.wheel = WeaponWheel(self)              # roue de sélection des armes (C / bouton du milieu)
+        self.fx3d = FX3D(self)                      # traçantes, chiffres de dégâts, étincelles en 3D
         from cinema import Prologue
         self.prologue = None                        # (cinématique d'ouverture retirée : le menu s'ouvre direct)
         self.intro = None
@@ -235,6 +244,8 @@ class Game:
         self.difficulty = difficulty
         self.chapter = 1
         self.story = None
+        self.bonus_wave = 0
+        self.cutscene = None
         if self.ship:
             self.ship.stop()
         self.ship = None
@@ -274,6 +285,15 @@ class Game:
             p.armor = max(p.armor, 50)
         if chapter >= 4:
             self.give_new_gear()
+        if chapter == 11:                           # arène des champions : tout l'arsenal
+            w = self.weapon
+            for name in ('mitrailleur', 'sniper'):
+                if name not in w.unlocked_weapons:
+                    w.unlocked_weapons.append(name)
+            p.ammo['mitrailleur'] = max(p.ammo.get('mitrailleur', 0), 180)
+            p.ammo['sniper'] = max(p.ammo.get('sniper', 0), 15)
+            p.ammo['shotgun'] = max(p.ammo['shotgun'], 40)
+            p.ammo['grenade'] = max(p.ammo.get('grenade', 0), 4)
 
     def give_new_gear(self):
         """Équipement reçu à la station Kepler : fusil à plasma, armure MK-V, soins."""
@@ -296,7 +316,7 @@ class Game:
             self.weapon.stop_hum()
         self.story = Story(self, pages, on_done)
 
-    def start_chapter(self, chapter, level=None):
+    def start_chapter(self, chapter, level=None, intro=True):
         """Lance un chapitre (ou directement l'un de ses niveaux) ; chapitre 3 = pilotage du vaisseau."""
         self.chapter = chapter
         self.victory = False
@@ -333,10 +353,25 @@ class Game:
         self.prewarm_levels()
         self.checkpoint()
         pg.mixer.music.stop()
+        if chapter == 11 and level is None and self.bonus is not None:   # entrée dans l'arène : cinématique
+            from bonus import ArenaCutscene
+            self.cutscene = ArenaCutscene(self, self.bonus)
+            self.clock.tick()
+            return
         self.sound.play_theme()
         self.sound.start_ambience()
         self.set_mouse_capture(True)
         self.clock.tick()
+        self.start_level_intro(lvl, intro)
+
+    def start_level_intro(self, lvl, intro=True, on_done=None):
+        """Cinématique d'arrivée dans le niveau (le soldat vu de l'extérieur) : en solo seulement."""
+        from intros import SCRIPTS, LevelIntro
+        if not intro or lvl not in SCRIPTS:                 # (en coopératif : les deux soldats sont filmés)
+            if on_done:
+                on_done()
+            return
+        self.cutscene = LevelIntro(self, lvl, on_done)
 
     def unlock_chapter(self, chapter):
         if chapter > self.options['chapter_max']:
@@ -542,6 +577,12 @@ class Game:
         now = pg.time.get_ticks()
         p = self.player
         d = math.hypot(p.x - pos[0] - 0.5, p.y - pos[1] - 0.5)
+        if self.map.cfg.get('gate_tex') == 'herse':              # herse du colisée : poussière de pierre
+            faces, along = self.gate_faces(pos)
+            for fx, fy in faces:
+                self.object_renderer.spawn_smoke(fx, fy, 0.95, 3, size=(0.2, 0.4), life=(1200, 2200),
+                                                 color=(130, 112, 92), rise=-0.0001, spread=0.4)
+            return
         if now - getattr(self, '_gate_snd', 0) > 800:            # (une barrière de 7 portails : un seul son)
             self._gate_snd = now
             s = getattr(self.sound, 'gate_open', None)
@@ -562,7 +603,16 @@ class Game:
     def update_gate_fx(self):
         """Pendant la montée du portail : étincelles qui jaillissent du bas des lames, gyrophares."""
         r = self.object_renderer
+        herse = self.map.cfg.get('gate_tex') == 'herse'
         for pos, off in self.map.gate_anims.items():
+            if herse:                                             # la herse racle la pierre : poussière
+                if random.random() < 0.15:
+                    faces, along = self.gate_faces(pos)
+                    fx, fy = random.choice(faces)
+                    r.spawn_smoke(fx + along[0] * random.uniform(-0.45, 0.45), fy + along[1] * random.uniform(-0.45, 0.45),
+                                  max(0.02, off), 1, size=(0.12, 0.25), life=(800, 1400), color=(125, 108, 90),
+                                  rise=-0.00015, spread=0.05)
+                continue
             if random.random() < 0.5:
                 faces, along = self.gate_faces(pos)
                 fx, fy = random.choice(faces)
@@ -709,6 +759,12 @@ class Game:
         self.screen.blit(t, t.get_rect(midbottom=(HALF_WIDTH, y - 6)))
 
     def load_level(self, level, pos, angle):
+        if hasattr(self, 'fx3d'):
+            self.fx3d.clear()
+            self.fx3d.rings.clear()
+        if self.arena is None and not getattr(self, 'prewarming', False):
+            import ragdoll
+            ragdoll.clear()
         self.hazards.reset()
         self.leave_vehicle()
         self.current_level = level
@@ -732,9 +788,22 @@ class Game:
             self.level_states[level] = self.object_handler
         self.pathfinding = PathFinding(self)
         self.object_renderer.set_level()
+        self.setup_bonus()
         self.on_enter_level()
         if self.in_gameplay() and not self.paused and not getattr(self, 'prewarming', False):
             self.sound.play_level_music(level)          # chaque niveau a sa musique
+
+    def setup_bonus(self):
+        """Niveau bonus : le gestionnaire du combat de l'arène (vagues, public, Reine)."""
+        if getattr(self, 'prewarming', False):
+            return
+        if self.map.cfg.get('bonus_arena') and self.arena is None:
+            from bonus import BonusArena
+            self.bonus = BonusArena(self)
+        elif self.bonus is not None:
+            from bonus import ArenaSounds
+            ArenaSounds.get(self).stop()
+            self.bonus = None
 
     def prewarm_levels(self):
         """Prépare tous les niveaux (monstres, objets, images, textures) pendant l'écran de consignes :
@@ -873,7 +942,7 @@ class Game:
         if ch == 3 or lvl == 'ship':
             self.start_chapter(3)
             return True
-        self.start_chapter(ch, level=lvl)
+        self.start_chapter(ch, level=lvl, intro=False)
         p = self.player
         for k, v in d.get('progress', {}).items():
             self.level_progress.setdefault(int(k), set()).update(v)
@@ -1318,6 +1387,7 @@ class Game:
             self.map.update(self.delta_time)
             self.pathfinding.update()
             self.object_renderer.draw()
+            self.fx3d.draw(self.screen)
             self.weapon.draw()
             self.object_renderer.draw_hud_layer()
             self.net.draw_overlay(self.screen)
@@ -1430,7 +1500,8 @@ class Game:
         self.intro = None
         self.intro_active = False
         pg.mixer.music.stop()
-        self.net.sync_then('intro1', self.begin_helmet)     # coop : les deux joueurs partent ensemble
+        # coop : les deux joueurs partent ensemble ; en solo, on voit d'abord le soldat arriver
+        self.net.sync_then('intro1', lambda: self.start_level_intro(1, True, self.begin_helmet))
 
     def begin_helmet(self):
         self.sound.play_theme()
@@ -1563,10 +1634,16 @@ class Game:
         ("      8-2  Etage des damnes", 8, 81),
         ("CHAPITRE 9  -  LA RUCHE", 9, None),
         ("CHAPITRE 10  -  LE DEVOREUR  (boss final)", 10, None),
+        ("BONUS  -  L'ARENE DES CHAMPIONS  (20 tresors)", 11, None),
+        ("      B-1  Combat direct (sans video ni cinematique)", 11, 300),
+        ("      B-2  La Reine directement (vague finale)", 11, 'reine'),
         ("RETOUR", None, None),
     ]
 
     def entry_unlocked(self, chapter):
+        if chapter == 11:                           # niveau bonus : les 20 trésors de collection
+            from map import SECRET_TREASURES
+            return self.TEST_ALL_LEVELS or len(self.options['treasures']) >= len(SECRET_TREASURES)
         return self.TEST_ALL_LEVELS or chapter <= self.options['chapter_max']
 
     def draw_chapter_menu(self):
@@ -1584,7 +1661,7 @@ class Game:
         ui.holo_frame(self.screen, (150, y0 - 14, 700, sp * len(labels) + 20), (220, 34, 30), alpha=150)
         for i, text in enumerate(labels):
             sel = i == self.chapter_index
-            chapter_row = text.startswith('CHAPITRE') or text == 'RETOUR'
+            chapter_row = text.startswith(('CHAPITRE', 'BONUS')) or text == 'RETOUR'
             font = ui.f_desc if chapter_row else ui.f_desc_s
             col = (255, 255, 255) if sel else ((220, 190, 140) if chapter_row else (150, 150, 150))
             t = font.render(text, True, col)
@@ -1718,7 +1795,8 @@ class Game:
 
     def in_gameplay(self):
         return not (self.menu_active or self.difficulty_menu_active or self.loading_active or self.intro_active
-                    or self.helmet_active or self.story or self.ship or self.chapter_menu_active)
+                    or self.helmet_active or self.story or self.ship or self.chapter_menu_active
+                    or getattr(self, 'cutscene', None) is not None)
 
     # =================================================================== écrans de fin
     def draw_death_screen(self):
@@ -1759,7 +1837,14 @@ class Game:
             self.screen.blit(msg, msg.get_rect(center=(HALF_WIDTH, HEIGHT - 20)))
 
     def back_to_menu(self):
+        self.scope.reset()
         self.story = None
+        if self.cutscene is not None:
+            self.cutscene.finish()
+            self.cutscene = None
+        if self.bonus is not None:
+            from bonus import ArenaSounds
+            ArenaSounds.get(self).stop()
         self.net.waiting = None
         if self.ship:
             self.ship.stop()
@@ -1801,6 +1886,13 @@ class Game:
                 if (event.type == pg.KEYDOWN and event.key in (pg.K_ESCAPE, pg.K_RETURN, pg.K_SPACE)) or \
                         (event.type == pg.MOUSEBUTTONDOWN and event.button == 1):
                     self.prologue.skip()
+                continue
+
+            # --- cinématique de l'arène (moteur du jeu)
+            if self.cutscene is not None:
+                if (event.type == pg.KEYDOWN and event.key in (pg.K_ESCAPE, pg.K_RETURN, pg.K_SPACE)) or \
+                        (event.type == pg.MOUSEBUTTONDOWN and event.button == 1):
+                    self.cutscene.skip()
                 continue
 
             # --- confirmation : nouvelle partie = sauvegarde et trésors effacés
@@ -1877,6 +1969,8 @@ class Game:
                 continue
 
             if self.arena is not None and not self.paused and self.arena.handle_event(event):
+                continue
+            if not self.paused and self.wheel.handle_event(event):
                 continue
             if event.type == pg.KEYDOWN and event.key == pg.K_ESCAPE and self.helmet_active:
                 self.end_helmet()
@@ -2080,6 +2174,9 @@ class Game:
                     if lvl is not None:                 # accès direct à un niveau (test)
                         self.sound.stop_ambience()
                         pg.mixer.music.stop()
+                        if lvl == 'reine':              # test : arène bonus, directement la Reine
+                            lvl = 300
+                            self.bonus_wave = 4
                         self.start_chapter(ch, level=lvl)
                     elif ch == 1:
                         self.loading_active = True
@@ -2104,9 +2201,15 @@ class Game:
                 elif event.key in (pg.K_3, pg.K_KP3, pg.K_QUOTEDBL):  # '"' = touche 3 en AZERTY
                     self.weapon.switch_to('plasma')
                 elif event.key in (pg.K_4, pg.K_KP4, pg.K_QUOTE):     # "'" = touche 4 en AZERTY
-                    self.weapon.switch_to('extincteur')
+                    self.weapon.switch_to('mitrailleur' if 'mitrailleur' in self.weapon.unlocked_weapons
+                                          and self.arena is not None else 'extincteur')
+                elif event.key in (pg.K_5, pg.K_KP5, pg.K_LEFTPAREN):  # '(' = touche 5 en AZERTY
+                    self.weapon.switch_to('mitrailleur')
+                elif event.key in (pg.K_6, pg.K_KP6, pg.K_MINUS):      # '-' = touche 6 en AZERTY
+                    self.weapon.switch_to('sniper')
             if event.type == pg.MOUSEWHEEL:
-                self.weapon.change_weapon(1 if event.y < 0 else -1)
+                if not self.scope.cycle_zoom(1 if event.y > 0 else -1):   # dans la lunette : zoom
+                    self.weapon.change_weapon(1 if event.y < 0 else -1)
             if event.type == pg.MOUSEBUTTONDOWN and not self.mouse_captured:
                 self.set_mouse_capture(True)
                 continue
@@ -2147,6 +2250,7 @@ class Game:
             self.player.update()
             if self.arena is None:
                 self.check_stairs()
+        self.scope.update(self.delta_time)
         if self.arena is not None:
             self.arena.pre_update()
         self.update_gate_fx()
@@ -2157,6 +2261,13 @@ class Game:
         self.net.update_remote_sprite()
         if self.arena is not None:
             self.arena.update()
+        if self.arena is None:
+            import ragdoll
+            ragdoll.update_all(self)                # pantins 3D des soldats tués (comme dans l'arène)
+        if self.bonus is not None and self.cutscene is None:
+            if self.bonus.phase == 'wait':
+                self.bonus.begin(skipped_intro=True)
+            self.bonus.update()
         self.weapon.update()
         self.map.update(self.delta_time)
         self.airlocks.update(self.delta_time)
@@ -2211,6 +2322,11 @@ class Game:
             pg.display.flip()
             self.clock.tick(60)
             self.delta_time = 0
+        elif self.cutscene is not None:
+            self.cutscene.update_draw()
+            if self.cutscene.done:
+                self.cutscene = None
+            pg.display.flip()
         elif self.story:
             self.story.draw()
             if self.story is not None and getattr(self.story, 'video', None) is None:
@@ -2271,6 +2387,7 @@ class Game:
         else:
             self.update()
             self.object_renderer.draw()
+            self.fx3d.draw(self.screen)
             self.apply_ads_zoom()
             if self.driving or self.passenger:           # au volant / passager : pas d'arme en main
                 self.weapon.update_weld_sound(False)
@@ -2280,12 +2397,16 @@ class Game:
                 self.weapon.draw()
             else:
                 self.weapon.update_weld_sound(False)
+            self.scope.draw(self.screen)
             self.object_renderer.draw_hud_layer()
             if self.arena is None:
                 self.missions.draw(self.screen)
             self.net.draw_overlay(self.screen)
             if self.arena is not None:
                 self.arena.draw(self.screen)
+            if self.bonus is not None:
+                self.bonus.draw(self.screen)
+            self.wheel.draw(self.screen)
             self.hazards.draw(self.screen)
             self.airlocks.draw(self.screen)
             self.draw_elevator_hud()

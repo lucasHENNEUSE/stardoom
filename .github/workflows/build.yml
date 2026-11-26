@@ -23,7 +23,7 @@ jobs:
         python-version: '3.11'
 
     - name: Installer les dependances
-      run: pip install pygame opencv-python pyinstaller
+      run: pip install pygame numpy opencv-python pyinstaller
 
     - name: Compiler le jeu avec PyInstaller
       run: pyinstaller --noconsole --onedir --add-data "resources;resources" main.py

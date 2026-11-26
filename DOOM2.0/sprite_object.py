@@ -6,6 +6,7 @@ from collections import deque
 import math
 
 _IMAGE_CACHE = {}
+_TINT_CACHE = {}            # (image, teinte) -> image teintée à sa taille d'origine
 
 
 def load_image(path):
@@ -88,11 +89,30 @@ class SpriteObject:
             cache = self.__dict__.setdefault('_size_cache', {})
             img = cache.get(key)
             if img is None:
-                img = pg.transform.scale(self.image, (proj_width, proj_height))
-                if mult != (255, 255, 255):
-                    img.fill(mult, special_flags=pg.BLEND_RGB_MULT)
-                if add != (0, 0, 0):
-                    img.fill(add, special_flags=pg.BLEND_RGB_ADD)
+                src = self.image
+                sw, sh = src.get_size()
+                if proj_width * proj_height > sw * sh and (mult != (255, 255, 255) or add != (0, 0, 0)):
+                    # agrandi : on teinte l'image d'origine (petite, gardée en cache) puis on l'étire
+                    # (teinter l'image déjà agrandie coûtait très cher quand la caméra bouge)
+                    tk = (id(src), mult, add)
+                    hit = _TINT_CACHE.get(tk)
+                    tinted = hit[1] if hit is not None and hit[0] is src else None
+                    if tinted is None:
+                        tinted = src.copy()
+                        if mult != (255, 255, 255):
+                            tinted.fill(mult, special_flags=pg.BLEND_RGB_MULT)
+                        if add != (0, 0, 0):
+                            tinted.fill(add, special_flags=pg.BLEND_RGB_ADD)
+                        if len(_TINT_CACHE) > 600:
+                            _TINT_CACHE.clear()
+                        _TINT_CACHE[tk] = (src, tinted)     # (garde l'image : l'id ne sera pas réutilisé)
+                    img = pg.transform.scale(tinted, (proj_width, proj_height))
+                else:
+                    img = pg.transform.scale(src, (proj_width, proj_height))
+                    if mult != (255, 255, 255):
+                        img.fill(mult, special_flags=pg.BLEND_RGB_MULT)
+                    if add != (0, 0, 0):
+                        img.fill(add, special_flags=pg.BLEND_RGB_ADD)
                 if len(cache) > 10:
                     cache.clear()
                 cache[key] = img
@@ -248,9 +268,10 @@ class AmmoItem(PickupItem):
         self.amount = amount
 
     def on_pickup(self):
-        self.game.player.ammo[self.ammo_type] += self.amount
+        self.game.player.ammo[self.ammo_type] = self.game.player.ammo.get(self.ammo_type, 0) + self.amount
         self.picked_up = True
-        label = {'shotgun': 'CARTOUCHES', 'plasma': 'CELLULES PLASMA'}.get(self.ammo_type, 'BALLES')
+        label = {'shotgun': 'CARTOUCHES', 'plasma': 'CELLULES PLASMA', 'mitrailleur': "BALLES DE FUSIL D'ASSAUT",
+                 'sniper': 'BALLES DE PRECISION'}.get(self.ammo_type, 'BALLES')
         self.game.object_renderer.notify(f"+{self.amount} {label}", (120, 255, 120))
         self.game.sound.pickup.play()
 
@@ -1307,6 +1328,39 @@ class KeyItem(PickupItem):
         self.picked_up = True
         self.game.object_renderer.notify("CARTE D'ACCES RECUPEREE !", (255, 230, 80), big=True)
         self.game.sound.pickup.play()
+
+
+class WeaponItem(PickupItem):
+    """Arme cachée (fusil d'assaut, fusil de précision) : elle flotte au-dessus d'un socle lumineux."""
+    INFO = {'mitrailleur': ("FUSIL D'ASSAUT", 60, (255, 200, 90)),
+            'sniper': ('FUSIL DE PRECISION', 10, (120, 210, 255))}
+
+    def __init__(self, game, name, pos):
+        from soldier import gun_side
+        label, ammo, col = self.INFO[name]
+        gun = gun_side(name, 220)
+        img = pg.Surface((240, 150), pg.SRCALPHA)
+        for r in range(70, 0, -6):                       # halo
+            pg.draw.ellipse(img, (*col, int(60 * (1 - r / 70))), (120 - r * 1.6, 75 - r * 0.7, r * 3.2, r * 1.4))
+        img.blit(gun, gun.get_rect(center=(120, 64)))
+        pg.draw.ellipse(img, (*col, 150), (40, 128, 160, 18), 3)          # socle
+        super().__init__(game, pos=pos, scale=0.32, shift=0.95, image=img)
+        self.name, self.label, self.ammo, self.col = name, label, ammo, col
+        self.emit_light = True
+
+    def on_pickup(self):
+        g = self.game
+        w = g.weapon
+        g.player.ammo[self.name] = g.player.ammo.get(self.name, 0) + self.ammo
+        if self.name not in w.unlocked_weapons:
+            w.unlocked_weapons.append(self.name)
+            w.switch_to(self.name)
+            key = {'mitrailleur': '5', 'sniper': '6 - CLIC DROIT : LUNETTE'}[self.name]
+            g.object_renderer.notify(f"ARME SECRETE : {self.label} !  [{key}]", self.col, big=True)
+        else:
+            g.object_renderer.notify(f"+{self.ammo} MUNITIONS ({self.label})", self.col)
+        g.sound.pickup.play()
+        self.picked_up = True
 
 
 class ShotgunItem(PickupItem):

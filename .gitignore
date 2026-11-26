@@ -1,3 +1,11 @@
 # environnement Python local (336 Mo, contient des fichiers > 100 Mo refuses par GitHub)
 .venv/
 __pycache__/
+# sauvegarde personnelle du joueur
+DOOM2.0/sauvegarde.json
+# originaux deposes a la racine (copies rangees dans DOOM2.0/resources)
+/bonus.mp4
+/hersse.png
+/mitrailleur.png
+/sniper.png
+/reine*.png

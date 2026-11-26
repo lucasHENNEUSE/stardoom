@@ -78,6 +78,8 @@ class Sound:
         self.space_boom = gen(proc.sound_space_explosion)
         self.leak = gen(proc.sound_leak_loop)
         self.zap = gen(proc.sound_zap)
+        import sfx                                      # nouvelles armes + arène (sons synthétisés)
+        sfx.install(self, gen)
         self.jeep = gen(proc.sound_jeep_loop)
         self.portal = gen(proc.sound_portal_whoosh)
         self.portal_hum = gen(proc.sound_portal_hum)
@@ -184,7 +186,7 @@ class Sound:
     LEVEL_MUSIC = {2: 'controle', 3: 'soussol', 4: 'reacteur', 5: 'labo', 6: 'infirmerie', 7: 'observatoire',
                    10: 'surface', 'ship': 'evasion', 20: 'thalassa', 21: 'profondeurs', 22: 'nid',
                    30: 'kepler', 31: 'hades', 32: 'vaisseau', 60: 'desert', 70: 'neant', 80: 'asile',
-                   81: 'asile', 90: 'ruche', 100: 'devoreur'}
+                   81: 'asile', 90: 'ruche', 100: 'devoreur', 300: 'arene_metal'}
 
     def music_for(self, level):
         import os

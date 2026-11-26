@@ -114,6 +114,9 @@ class NPC(AnimatedSprite):
     def update(self):
         self.check_animation_time()
         self.get_sprite()
+        if self.visible and not self.gibbed:              # ombre au sol (relief 3D)
+            from fx3d import shadow
+            shadow(self.game, self.x, self.y, 0.32 * max(0.8, self.SPRITE_SCALE / 0.6), 120 if self.alive else 60)
         net = getattr(self.game, 'net', None)
         if net is not None and net.active:
             if net.client_synced() and net.client_npc_update(self):
@@ -192,7 +195,52 @@ class NPC(AnimatedSprite):
         else:
             self.animate(self.idle_images)
 
+    def death_physics(self):
+        """Le corps projeté par l'impact glisse sur le sol, rebondit un peu, laisse une traînée de sang."""
+        v = getattr(self, 'death_v', None)
+        if v is None or self.gibbed:
+            return
+        g = self.game
+        dt = g.delta_time
+        vx, vy, vz, z = v
+        if abs(vx) + abs(vy) > 1e-5:
+            nx, ny = self.x + vx * dt, self.y + vy * dt
+            if self.check_wall(int(nx), int(self.y)):
+                self.x = nx
+            else:
+                vx = -vx * 0.25
+            if self.check_wall(int(self.x), int(ny)):
+                self.y = ny
+            else:
+                vy = -vy * 0.25
+            f = math.exp(-dt * (0.004 if z > 0.01 else 0.009))
+            vx, vy = vx * f, vy * f
+            if abs(vx) + abs(vy) > 0.0012 and random() < 0.25:
+                g.object_handler.add_stain(self.x, self.y, 0.3)
+        z += vz * dt
+        vz -= 0.000018 * dt
+        if z <= 0.0:
+            if vz < -0.0012:                                # il retombe : poussière, petit rebond
+                g.object_renderer.spawn_smoke(self.x, self.y, g.map.floor_at(self.x, self.y) + 0.03, 2,
+                                              size=(0.1, 0.2), life=(500, 900), color=(110, 100, 90),
+                                              rise=0.0002, spread=0.2)
+            z, vz = 0.0, (-vz * 0.25 if vz < -0.0012 else 0.0)
+        self.SPRITE_HEIGHT_SHIFT = self.death_shift - z / max(0.1, self.SPRITE_SCALE)
+        self.death_v = (vx, vy, vz, z) if (abs(vx) + abs(vy) > 1e-5 or z > 0 or vz > 0) else None
+
+    def start_death_physics(self, away, explosive):
+        shot = getattr(self.game, 'last_shot', None)
+        weapon = shot[1] if shot and pg.time.get_ticks() - shot[0] < 400 else None
+        imp = 0.009 if explosive else {'shotgun': 0.0065 if self.dist < 3 else 0.004, 'sniper': 0.007,
+                                       'plasma': 0.0045, 'mitrailleur': 0.003, 'pistolet': 0.0022}.get(weapon, 0.0025)
+        imp *= self.KNOCKBACK / max(0.7, self.SPRITE_SCALE / 0.7)
+        if imp <= 0:
+            return
+        self.death_shift = self.SPRITE_HEIGHT_SHIFT
+        self.death_v = (math.cos(away) * imp, math.sin(away) * imp, imp * 0.45, 0.0)
+
     def animate_death(self):
+        self.death_physics()
         if self.gibbed:
             return
         if self.game.global_trigger and self.frame_counter < len(self.death_images) - 1:
@@ -255,6 +303,7 @@ class NPC(AnimatedSprite):
             self.death_time = pg.time.get_ticks()
             self.game.sound.npc_death.play()
             gibbed = explosive or overkill > 45
+            self.start_death_physics(away, explosive)
             if self.dist < 2.2:
                 renderer.splatter(10 if gibbed else 5)
             k = self.game.object_handler.diff.get('ammo', 1.0)
@@ -264,6 +313,10 @@ class NPC(AnimatedSprite):
                 self.loot = {t: max(1, round(a * k * 0.55)) for t, a in self.AMMO.items()}
                 if 'plasma' in self.game.weapon.unlocked_weapons:
                     self.loot['plasma'] = max(3, round((self.HEALTH / 18) * k))
+                if 'mitrailleur' in self.game.weapon.unlocked_weapons and random() < 0.6:
+                    self.loot['mitrailleur'] = max(8, round((self.HEALTH / 6) * k))
+                if 'sniper' in self.game.weapon.unlocked_weapons and random() < 0.25:
+                    self.loot['sniper'] = 2
             if random() < self.GRENADE_CHANCE * 0.6:              # certains portaient des grenades
                 self.loot['grenade'] = 1
             if not self.loot:
@@ -286,8 +339,8 @@ class NPC(AnimatedSprite):
         p = self.game.player
         parts = []
         for t, a in self.loot.items():
-            p.ammo[t] += a
-            parts.append(f"+{a} {({'shotgun': 'CARTOUCHES', 'plasma': 'PLASMA', 'grenade': 'GRENADE(S)'}).get(t, 'BALLES')}")
+            p.ammo[t] = p.ammo.get(t, 0) + a
+            parts.append(f"+{a} {({'shotgun': 'CARTOUCHES', 'plasma': 'PLASMA', 'grenade': 'GRENADE(S)', 'mitrailleur': 'BALLES FA', 'sniper': 'BALLES SNIPER'}).get(t, 'BALLES')}")
         self.loot = None
         self.game.object_renderer.notify('FOUILLE : ' + '  '.join(parts), (255, 220, 90))
         self.game.sound.pickup.play()
@@ -406,9 +459,25 @@ class NPC(AnimatedSprite):
             self.shots = getattr(self, 'shots', 0) + 1
             self.do_attack()
 
+    TRACER = False
+
+    def muzzle_point(self):
+        return (self.x, self.y, self.game.map.floor_at(self.x, self.y) + self.BLOOD_Z * 0.85)
+
     def do_attack(self):
         self.game.sound.npc_shot.play()
-        if random() < self.hit_chance():
+        hit = random() < self.hit_chance()
+        if self.TRACER and self.dist < 24:                 # traçante jusqu'au joueur (ou à côté s'il est raté)
+            g = self.game
+            p = g.player
+            sx, sy, sz = self.muzzle_point()
+            ex, ey, ez = p.x, p.y, p.eye_z - 0.12
+            if not hit:
+                a = math.atan2(ey - sy, ex - sx) + math.pi / 2
+                o = uniform(0.25, 0.6) * choice((-1, 1))
+                ex, ey, ez = ex + math.cos(a) * o, ey + math.sin(a) * o, ez + uniform(-0.15, 0.25)
+            g.fx3d.tracer((sx, sy, sz), (ex, ey, ez), (255, 200, 120), 90, 2)
+        if hit:
             self.game.player.get_damage(self.attack_damage, source=(self.x, self.y))
 
 
@@ -423,6 +492,7 @@ class SoldierNPC(NPC):
     SOUND = 'zombie'
     STRAFE = True
     LOOT = (('medkit_small', 0.12),)
+    TRACER = True                       # ses balles laissent une traînée (comme dans l'arène)
     AMMO = {'pistolet': 12}
     GRENADE_CHANCE = 0.25
 
@@ -451,6 +521,7 @@ class CacoDemonNPC(NPC):
 
 
 class CyberDemonNPC(NPC):
+    TRACER = True
     HEALTH = 450
     SPEED = 0.0012
     ATTACK_DIST = (5, 8)
@@ -525,12 +596,12 @@ class EliteSoldierNPC(SoldierNPC):
         if self.burst and now - self.burst_time > 140:
             self.burst -= 1
             self.burst_time = now
-            NPC.do_attack(self)
+            self.do_attack()
         elif self.animation_trigger and now - self.last_attack_time > self.COOLDOWN:
             self.last_attack_time = now
             self.burst = 2
             self.burst_time = now
-            NPC.do_attack(self)
+            self.do_attack()
 
 
 class BossNPC(CyberDemonNPC):

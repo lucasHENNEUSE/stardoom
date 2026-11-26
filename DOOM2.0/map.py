@@ -1612,10 +1612,354 @@ def level_100():
     )
 
 
+# =============================================================================
+#  NIVEAU BONUS 300 : L'ARENE DES CHAMPIONS (les 20 trésors) - colisée de la Reine
+# =============================================================================
+BONUS_LEVEL = 300
+BONUS_CENTER = (25.5, 25.5)
+BONUS_R = 11.0                      # rayon de la piste de sable
+BONUS_ROWS = 6                      # rangées de gradins
+BONUS_ROW_W = 1.35                  # profondeur d'une rangée (cases)
+BONUS_PODIUM = 1.0                  # hauteur du mur du podium (= hauteur de la herse)
+BONUS_STEP = 0.45                   # hauteur de chaque rangée de gradins
+BONUS_SKY = 7.5                     # ciel ouvert : les murs extérieurs montent jusque-là
+BONUS_LOGE_Z = 1.75                 # plancher de la loge royale
+BONUS_QUEEN = (25.5, 7.6)
+BONUS_GATES = [(24, 13), (25, 13), (26, 13)]
+BONUS_TRENCH = [(x, y) for x in (24, 25, 26) for y in (11, 12)]
+
+
+def bonus_row(cell):
+    """Rangée de gradins d'une case (0 = podium), ou None (piste, mur)."""
+    r = math.hypot(cell[0] + 0.5 - BONUS_CENTER[0], cell[1] + 0.5 - BONUS_CENTER[1])
+    if r <= BONUS_R:
+        return None
+    k = int((r - BONUS_R) / BONUS_ROW_W)
+    return k if k < BONUS_ROWS else None
+
+
+def level_300():
+    """Colisée à ciel ouvert, de nuit : piste de sable circulaire, mur de podium, 6 rangées de gradins
+    bondées de monstres, murs extérieurs immenses. Au nord, la loge royale de la Reine (canopée, gardes)
+    et, sous elle, la herse d'où sortent ses champions. Au sud, la porte des gladiateurs."""
+    b = LevelBuilder(52, 52, wall=SANDSTONE)
+    cx, cy = BONUS_CENTER
+    for y in range(1, 51):
+        for x in range(1, 51):
+            r = math.hypot(x + 0.5 - cx, y + 0.5 - cy)
+            if r <= BONUS_R:
+                b.room(x, y, x, y, ceil=BONUS_SKY)
+            elif bonus_row((x, y)) is not None:
+                b.room(x, y, x, y, ceil=BONUS_SKY, floor=round(BONUS_PODIUM + BONUS_STEP * bonus_row((x, y)), 2))
+    # --- loge royale (nord) : plancher surélevé sous une canopée, encadrée de deux tours
+    b.wall(20, 4, 30, 5, BONEWALL)
+    b.wall(20, 4, 20, 12, BONEWALL)
+    b.wall(30, 4, 30, 12, BONEWALL)
+    for y in range(6, 13):
+        for x in range(21, 30):
+            b.room(x, y, x, y, ceil=BONUS_LOGE_Z + 1.65, floor=BONUS_LOGE_Z)
+    b.floor(24, 6, 26, 8, BONUS_LOGE_Z + 0.2)                      # estrade du trône
+    # --- fosse des champions sous la loge, fermée par la herse (portail qui se lève)
+    for (x, y) in BONUS_TRENCH:
+        b.room(x, y, x, y, ceil=BONUS_SKY)
+        b.fh.pop((x, y), None)
+    for x in range(23, 28):                                          # parvis de sable devant la herse
+        b.room(x, 14, x, 14, ceil=BONUS_SKY)
+        b.fh.pop((x, 14), None)
+    for (x, y) in BONUS_GATES:
+        b.put(x, y, GATE)
+        b.fh.pop((x, y), None)
+        b.ch[(x, y)] = BONUS_SKY
+    b.put(23, 13, BONEWALL)                                         # deux piliers : la porte des champions
+    b.put(27, 13, BONEWALL)
+    # --- porte des gladiateurs (sud) : tunnel couvert dans une tour
+    b.wall(23, 36, 27, 47, SANDSTONE)
+    b.room(24, 36, 26, 45, ceil=1.4)
+    for y in range(36, 46):
+        for x in (24, 25, 26):
+            b.fh.pop((x, y), None)
+    # --- 4 obélisques sur la piste (abris)
+    for ox, oy in ((19, 19), (31, 19), (19, 31), (31, 31)):
+        b.put(ox, oy, BONEWALL)
+    # --- le public : des grappes de monstres sur une rangée sur deux (hors loge et tour sud)
+    crowd = []
+    for row in range(1, BONUS_ROWS):
+        r = BONUS_R + (row + 0.5) * BONUS_ROW_W
+        n = int(math.tau * r / 2.1)
+        for i in range(n):
+            a = i * math.tau / n + row * 0.37
+            x, y = cx + math.cos(a) * r, cy + math.sin(a) * r
+            cell = (int(x), int(y))
+            if b.t[cell[1]][cell[0]] or bonus_row(cell) != row:
+                continue
+            if 19 <= x <= 31 and y <= 14:                             # loge royale
+                continue
+            if 22 <= x <= 28.5 and y >= 35:                           # tour des gladiateurs
+                continue
+            crowd.append((round(x, 2), round(y, 2), row))
+    lights = [((cx + math.cos(a) * 10.2, cy + math.sin(a) * 10.2), 'fire')
+              for a in [k * math.tau / 8 + math.pi / 8 for k in range(8)]]
+    lights += [(BONUS_QUEEN, 'green'), ((22.5, 9.5), 'fire'), ((28.5, 9.5), 'fire'), ((25.5, 12.0), 'red'),
+               ((23.0, 15.0), 'fire'), ((28.0, 15.0), 'fire'),
+               ((25.5, 44.0), 'candle'), ((25.5, 38.5), 'orange')]
+    decor = [('brazier', p) for p, k in lights if k == 'fire']
+    decor += [('blood', (27.0, 22.0)), ('blood', (22.0, 28.0)), ('blood', (29.5, 30.5)), ('blood', (20.5, 21.0)),
+              ('ribcage', (16.0, 21.0)), ('ribcage', (35.0, 30.0)), ('ribcage', (31.0, 16.8)),
+              ('bones', (21.5, 23.0)), ('bones', (29.0, 28.5)), ('bones', (24.0, 31.5)), ('bones', (33.0, 22.0)),
+              ('bones', (18.5, 29.0)), ('candle', (24.2, 44.5)), ('candle', (26.8, 44.5))]
+    # décors de l'arène (bonus.py) : squelettes au sol, pieux à crânes, bannières de la Ruche
+    import random as _r
+    rng = _r.Random(300)
+    props = []
+    while len([p for p in props if p[0] == 'skeleton']) < 22:
+        a, d = rng.uniform(0, math.tau), rng.uniform(3.0, 9.6)
+        x, y = cx + math.cos(a) * d, cy + math.sin(a) * d
+        if b.t[int(y)][int(x)] or any(math.hypot(x - q[1][0], y - q[1][1]) < 1.4 for q in props):
+            continue
+        props.append(('skeleton', (round(x, 2), round(y, 2)), rng.randint(0, 7)))
+    for k in range(12):
+        a = k * math.tau / 12
+        if abs(math.sin(a) + 1) < 0.3 or abs(math.sin(a) - 1) < 0.3:     # ni devant la loge, ni devant le tunnel
+            continue
+        props.append(('banner', (round(cx + math.cos(a) * 10.75, 2), round(cy + math.sin(a) * 10.75, 2)), k))
+        a2 = a + math.tau / 24
+        props.append(('pike', (round(cx + math.cos(a2) * 10.1, 2), round(cy + math.sin(a2) * 10.1, 2)), k))
+    props += [('pike', (23.3, 14.9), 20), ('pike', (27.7, 14.9), 21), ('pike', (24.0, 35.4), 22),
+              ('pike', (27.0, 35.4), 23)]
+    items = [('medkit', (24.5, 43.5)), ('armor', (26.5, 43.5)), ('ammo_shotgun', (25.5, 42.0))]
+    return b.done(
+        name="L'ARENE DES CHAMPIONS",
+        spawn=(25.5, 26.5), angle=-math.pi / 2,
+        links={}, levers={}, gates={p: 'herse' for p in BONUS_GATES}, fires={}, locked_doors=[],
+        enemies=0, bonus_arena=True, gate_tex='herse', gate_speed=0.00021,
+        missions=[{'id': 'reine', 'kind': 'switch', 'text': "Survis aux champions et tue la Reine",
+                   'short': "la Reine est morte", 'pos': BONUS_QUEEN, 'marker': 'LA REINE'}],
+        lights=lights, items=items, guards=[], decor=decor, bloody=[], crowd=crowd, bonus_props=props,
+        dark_cells=[((x, y), 0.04 if y == 11 else 0.1) for (x, y) in BONUS_TRENCH]
+        + [(p, 0.24) for p in BONUS_GATES] + [((x, 14), 0.5) for x in range(24, 27)],
+        ambient=(0.78, 0.64, 0.6), fog=(40, 18, 24), floor=(132, 100, 72), ceiling=(60, 34, 36),
+        riser=SANDSTONE, particles='embers', flicker=False, sky=True, sky_tint=(150, 70, 110),
+        distant_kinds=('hurlement',), distant_every=(14000, 22000),
+    )
+
+
+# =============================================================================
+#  DÉCORS DE CINÉMATIQUES (intros.py) : jamais jouables, seulement filmés
+# =============================================================================
+STAGE_COLONY, STAGE_SEABED, STAGE_KEPLER = 400, 401, 402
+
+
+def stage_colony():
+    """Dehors, la nuit : un désert de sable rouge sous les étoiles ; au bout, la colonie et sa porte."""
+    b = LevelBuilder(56, 40, wall=SANDSTONE)
+    b.room(1, 1, 54, 38, ceil=3.0)
+    b.dunes(1, 1, 30, 38, amp=0.45, step=0.15, seed=21)
+    for y in range(16, 24):                                      # piste damée jusqu'à la porte
+        for x in range(1, 34):
+            b.fh.pop((x, y), None)
+    b.wall(34, 9, 48, 30, STATION)                               # le bâtiment de la colonie
+    b.room(36, 17, 46, 21, ceil=1.3)                             # le sas d'entrée, éclairé
+    b.put(34, 19, DOOR)
+    b.room(35, 19, 35, 19, ceil=1.3)
+    for y in range(40):                                          # bord du monde invisible : les étoiles
+        for x in range(56):
+            if x in (0, 55) or y in (0, 39):
+                b.t[y][x] = VOID_WALL
+    lights = [((33.0, 18.0), 'orange'), ((33.0, 20.8), 'orange'), ((40.5, 19.5), 'white'), ((20.0, 8.0), 'red'),
+              ((14.0, 30.0), 'red')]
+    decor = [('wreck', (18.0, 12.0)), ('cactus', (10.0, 27.0)), ('cactus', (24.0, 29.5)), ('deadtree', (27.0, 10.0)),
+             ('crate', (31.5, 16.2)), ('crate', (31.8, 22.6)), ('barrel', (32.5, 23.2)), ('bones', (13.0, 21.5)),
+             ('debris', (22.0, 17.0)), ('wreck', (8.0, 9.0))]
+    return b.done(
+        name="LUNE ROUGE  -  COLONIE AETHELRED", spawn=(4.5, 19.5), angle=0.0,
+        links={}, levers={}, gates={}, fires={}, locked_doors=[], enemies=0, guards=[], items=[], bloody=[],
+        lights=lights, decor=decor, stage=True,
+        ambient=(0.66, 0.42, 0.38), fog=(34, 10, 12), floor=(160, 64, 44), ceiling=(20, 6, 8),
+        riser=DUNE, particles='sand', flicker=False, sky=True, sky_kind='space', floor_kind='sand',
+        view_steps=40,
+    )
+
+
+def stage_seabed():
+    """Le fond de l'océan de Thalassa : sable bleu, épaves, et la base sous-marine avec son écoutille."""
+    b = LevelBuilder(48, 32, wall=AQUA)
+    b.room(1, 1, 46, 30, ceil=4.5)
+    b.dunes(1, 1, 26, 30, amp=0.35, step=0.15, seed=33)
+    for y in range(13, 19):
+        for x in range(1, 30):
+            b.fh.pop((x, y), None)
+    b.wall(30, 6, 44, 26, AQUA)                                  # la base
+    b.room(32, 14, 42, 17, ceil=1.2)
+    b.put(30, 15, DOOR)
+    b.room(31, 15, 31, 15, ceil=1.2)
+    lights = [((29.0, 14.0), 'cyan'), ((29.0, 17.0), 'cyan'), ((36.5, 15.5), 'white'), ((12.0, 8.0), 'blue'),
+              ((16.0, 25.0), 'blue'), ((29.0, 9.0), 'white'), ((29.0, 22.0), 'white'), ((20.0, 15.5), 'cyan')]
+    decor = [('wreck', (14.0, 9.0)), ('pipes', (27.0, 11.0)), ('pipes', (27.5, 20.0)), ('bones', (10.0, 17.0)),
+             ('deadtree', (20.0, 24.0)), ('deadtree', (8.0, 6.0)), ('wreck', (22.0, 26.0)), ('debris', (18.0, 14.0))]
+    return b.done(
+        name="THALASSA  -  FOND OCEANIQUE", spawn=(3.5, 15.5), angle=0.0,
+        links={}, levers={}, gates={}, fires={}, locked_doors=[], enemies=0, guards=[], items=[], bloody=[],
+        lights=lights, decor=decor, stage=True,
+        ambient=(0.5, 0.7, 0.9), fog=(10, 40, 70), floor=(80, 110, 125), ceiling=(14, 40, 70),
+        riser=AQUA, particles='drips', flicker=False, liquid_kind='water', view_steps=34,
+    )
+
+
+def stage_kepler():
+    """L'espace : la station Kepler, immense, illuminée ; le vaisseau du soldat vient s'y amarrer."""
+    b = LevelBuilder(60, 44, wall=VOIDC)
+    b.wall(1, 1, 58, 42, VOIDC)
+    b.wall(36, 8, 52, 36, STATION)                               # la station (énorme bloc)
+    b.wall(36, 20, 36, 24, SPACE_WINDOW)                         # baies vitrées éclairées
+    b.wall(44, 8, 46, 8, SPACE_WINDOW)
+    void = b.space_void(depth=-3.0, ceil=3.4)
+    lights = [((35.0, 22.0), 'white'), ((35.0, 12.0), 'red'), ((35.0, 32.0), 'red'), ((44.0, 7.0), 'cyan')]
+    return b.done(
+        name="STATION KEPLER  -  ORBITE HAUTE", spawn=(8.5, 22.0), angle=0.0,
+        links={}, levers={}, gates={}, fires={}, locked_doors=[], enemies=0, guards=[], items=[], bloody=[],
+        lights=lights, decor=[], stage=True, void=void,
+        ambient=(0.55, 0.58, 0.7), fog=(2, 3, 8), floor=(30, 30, 40), ceiling=(5, 5, 10),
+        riser=HULL, particles='dust', flicker=False, sky=True, sky_kind='space', sky_view='space',
+    )
+
+
+# =============================================================================
+#  CARTES D'ARENE (mode multijoueur ARENE) : grandes, symétriques, sans monstres
+# =============================================================================
+def _arena_cfg(b, name, spawn, angle, lights, decor, **kw):
+    cfg = dict(name=name, spawn=spawn, angle=angle, links={}, levers={}, gates={}, fires={}, locked_doors=[],
+               enemies=0, lights=lights, items=kw.pop('items', []), guards=[], decor=decor, bloody=[],
+               arena=True)
+    cfg.update(kw)
+    return b.done(**cfg)
+
+
+def arena_colisee():
+    """Colisée à ciel ouvert : plateforme centrale en gradins, 4 tours d'angle, piliers, galerie couverte."""
+    b = LevelBuilder(56, 56, wall=SANDSTONE)
+    H = 2.6
+    b.room(6, 6, 49, 49, ceil=H)                                   # l'arène
+    for x0, y0, x1, y1 in ((2, 2, 53, 3), (2, 52, 53, 53), (2, 2, 3, 53), (52, 2, 53, 53)):
+        b.room(x0, y0, x1, y1, ceil=1.4)                           # galerie couverte tout autour
+    for k in (13, 27, 41):                                          # arches entre la galerie et l'arène
+        b.room(k, 4, k + 1, 5, ceil=1.4)
+        b.room(k, 50, k + 1, 51, ceil=1.4)
+        b.room(4, k, 5, k + 1, ceil=1.4)
+        b.room(50, k, 51, k + 1, ceil=1.4)
+    b.floor(21, 21, 34, 34, 0.15)                                   # gradins de la plateforme centrale
+    b.floor(23, 23, 32, 32, 0.3)
+    b.floor(25, 25, 30, 30, 0.45)
+    b.floor(26, 26, 29, 29, 0.6)
+    for cx, cy in ((16, 16), (38, 16), (16, 38), (38, 38), (26, 12), (26, 42), (12, 26), (42, 26)):
+        b.wall(cx, cy, cx + 1, cy + 1, SANDSTONE)                  # piliers 2 x 2
+    for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):            # tours d'angle + rampes
+        tx = 7 if sx > 0 else 44
+        ty = 7 if sy > 0 else 44
+        b.floor(tx, ty, tx + 4, ty + 4, 0.9)
+        for i, h in enumerate((0.75, 0.6, 0.45, 0.3, 0.15)):
+            rx = tx + 5 + i if sx > 0 else tx - 1 - i
+            b.floor(rx, ty + 1, rx, ty + 2, h)
+    for x0, y0, x1, y1 in ((20, 9, 22, 9), (33, 9, 35, 9), (20, 46, 22, 46), (33, 46, 35, 46),
+                           (9, 20, 9, 22), (9, 33, 9, 35), (46, 20, 46, 22), (46, 33, 46, 35)):
+        b.wall(x0, y0, x1, y1, SANDSTONE)                          # murets de couverture
+    lights = [((27.5, 27.5), 'fire'), ((8.5, 8.5), 'fire'), ((46.5, 8.5), 'fire'), ((8.5, 46.5), 'fire'),
+              ((46.5, 46.5), 'fire'), ((27.5, 3.0), 'candle'), ((27.5, 52.5), 'candle'), ((3.0, 27.5), 'candle'),
+              ((52.5, 27.5), 'candle'), ((19.5, 27.5), 'orange'), ((35.5, 27.5), 'orange')]
+    decor = [('brazier', (27.5, 27.5)), ('brazier', (9.5, 9.5)), ('brazier', (45.5, 9.5)), ('brazier', (9.5, 45.5)),
+             ('brazier', (45.5, 45.5)), ('crate', (24.5, 15.5)), ('crate', (30.5, 39.5)), ('crate', (15.5, 30.5)),
+             ('crate', (39.5, 24.5)), ('bones', (20.5, 30.5)), ('bones', (34.5, 24.5)), ('barrel', (13.5, 40.5)),
+             ('barrel', (41.5, 13.5))]
+    items = [('medkit', (27.5, 27.5)), ('medkit', (3.0, 3.0)), ('medkit', (52.5, 52.5)), ('armor', (9.0, 9.0)),
+             ('armor', (46.0, 46.0)), ('grenade', (3.0, 52.5)), ('grenade', (52.5, 3.0))]
+    return _arena_cfg(b, 'ARENE  -  LE COLISEE', (27.5, 8.5), 0.5 * PI, lights, decor, items=items,
+                      ambient=(0.78, 0.66, 0.54), fog=(96, 66, 44), floor=(140, 110, 80), ceiling=(70, 50, 40),
+                      riser=SANDSTONE, particles='sand', flicker=False, sky=True)
+
+
+def arena_citadelle():
+    """Citadelle : cour centrale et donjon surélevé, deux longues galeries (tireurs d'élite), deux ailes."""
+    b = LevelBuilder(64, 48, wall=1)
+    b.room(18, 12, 45, 35, wall=4, ceil=2.2)                       # grande cour
+    b.vault(18, 12, 45, 35, 1.6, 2.6)
+    b.wall(27, 19, 36, 28, 4)                                      # donjon
+    b.room(28, 20, 35, 27, ceil=1.5, floor=0.3)
+    for x0, y0, x1, y1 in ((31, 19, 32, 19), (31, 28, 32, 28), (27, 23, 27, 24), (36, 23, 36, 24)):
+        b.room(x0, y0, x1, y1, ceil=1.5, floor=0.15)               # 4 portes du donjon
+    b.wall(30, 22, 30, 22, 4)
+    b.wall(33, 25, 33, 25, 4)
+    b.room(4, 3, 59, 6, ceil=1.3)                                  # galerie nord
+    b.room(4, 41, 59, 44, ceil=1.3)                                # galerie sud
+    for k in (21, 31, 41):
+        b.room(k, 7, k + 1, 11, ceil=1.3)
+        b.room(k, 36, k + 1, 40, ceil=1.3)
+    b.room(3, 12, 13, 35, ceil=1.6)                                # aile ouest
+    b.room(50, 12, 60, 35, ceil=1.6)                               # aile est
+    for y in (16, 30):
+        b.room(14, y, 17, y + 2, ceil=1.3)
+        b.room(46, y, 49, y + 2, ceil=1.3)
+    for x0 in (3, 57):                                             # escaliers d'angle vers les galeries
+        b.room(x0, 7, x0 + 3, 11, ceil=1.3)
+        b.room(x0, 36, x0 + 3, 40, ceil=1.3)
+    for tx in (5, 55):                                             # postes de tir surélevés dans les ailes
+        b.floor(tx - 1, 21, tx + 2, 26, 0.9)
+        for i, h in enumerate((0.75, 0.6, 0.45, 0.3, 0.15)):
+            b.floor(tx - 1, 27 + i, tx + 2, 27 + i, h)
+    for x, y in ((8, 15), (9, 32), (54, 15), (53, 32), (22, 15), (41, 15), (22, 32), (41, 32)):
+        b.wall(x, y, x, y, 3)                                      # colonnes
+    lights = [((31.5, 23.5), 'red'), ((22.5, 16.5), 'candle'), ((41.5, 16.5), 'candle'), ((22.5, 31.5), 'candle'),
+              ((41.5, 31.5), 'candle'), ((8.5, 23.5), 'blue'), ((55.5, 23.5), 'blue'), ((10.5, 4.5), 'green'),
+              ((31.5, 4.5), 'candle'), ((53.5, 4.5), 'green'), ((10.5, 42.5), 'green'), ((31.5, 42.5), 'candle'),
+              ((53.5, 42.5), 'green')]
+    decor = [('crate', (6.5, 14.5)), ('crate', (7.3, 14.5)), ('crate', (11.5, 33.5)), ('crate', (56.5, 33.5)),
+             ('crate', (52.5, 14.5)), ('barrel', (24.5, 13.5)), ('barrel', (39.5, 34.5)), ('console', (31.5, 21.5)),
+             ('candle', (22.5, 16.5)), ('candle', (41.5, 31.5)), ('debris', (35.5, 14.5)), ('debris', (28.5, 33.5))]
+    items = [('medkit', (31.5, 26.5)), ('medkit', (8.5, 4.5)), ('medkit', (55.5, 42.5)), ('armor', (5.5, 23.5)),
+             ('armor', (56.5, 23.5)), ('grenade', (31.5, 13.5)), ('grenade', (31.5, 34.5))]
+    return _arena_cfg(b, 'ARENE  -  LA CITADELLE', (31.5, 4.5), 0.5 * PI, lights, decor, items=items,
+                      ambient=(0.6, 0.56, 0.6), fog=(20, 18, 26), floor=(70, 62, 60), ceiling=(24, 20, 26),
+                      riser=3, particles='dust', flicker=False)
+
+
+def arena_station():
+    """Station orbitale : couloir en anneau, 4 rayons vers le moyeu central, 4 modules d'angle."""
+    b = LevelBuilder(60, 60, wall=HULL)
+    b.room(23, 23, 36, 36, wall=STATION, ceil=1.9)                 # moyeu
+    b.floor(27, 27, 32, 32, 0.25)
+    b.wall(29, 29, 30, 30, STATION)                                # colonne centrale
+    for x0, y0, x1, y1 in ((10, 10, 49, 12), (10, 47, 49, 49), (10, 10, 12, 49), (47, 10, 49, 49)):
+        b.room(x0, y0, x1, y1, ceil=1.2)                           # anneau
+    for x0, y0, x1, y1 in ((29, 13, 30, 22), (29, 37, 30, 46), (13, 29, 22, 30), (37, 29, 46, 30)):
+        b.room(x0, y0, x1, y1, ceil=1.1)                           # rayons
+    for mx, my in ((3, 3), (51, 3), (3, 51), (51, 51)):            # modules d'angle
+        b.room(mx, my, mx + 5, my + 5, wall=STATION, ceil=1.5)
+        b.floor(mx + 1, my + 1, mx + 4, my + 4, 0.15)
+    for x0, y0, x1, y1 in ((7, 9, 11, 10), (48, 9, 52, 10), (7, 49, 11, 50), (48, 49, 52, 50)):
+        b.room(x0, y0, x1, y1, ceil=1.2)                           # sas vers les modules d'angle
+    for x0, y0, x1, y1 in ((16, 16, 21, 21), (38, 16, 43, 21), (16, 38, 21, 43), (38, 38, 43, 43)):
+        b.room(x0, y0, x1, y1, wall=STATION, ceil=1.4)             # salles de maintenance
+    for x0, y0, x1, y1 in ((13, 18, 15, 18), (18, 13, 18, 15), (44, 18, 46, 18), (41, 13, 41, 15),
+                           (13, 41, 15, 41), (18, 44, 18, 46), (44, 41, 46, 41), (41, 44, 41, 46)):
+        b.room(x0, y0, x1, y1, ceil=1.2)                           # portes des salles de maintenance
+    lights = [((29.5, 25.5), 'violet'), ((29.5, 34.5), 'violet'), ((25.5, 29.5), 'cyan'), ((34.5, 29.5), 'cyan'),
+              ((11.5, 11.5), 'blue'), ((48.5, 11.5), 'blue'), ((11.5, 48.5), 'blue'), ((48.5, 48.5), 'blue'),
+              ((6.0, 6.0), 'red'), ((54.0, 6.0), 'red'), ((6.0, 54.0), 'red'), ((54.0, 54.0), 'red'),
+              ((29.5, 11.5), 'white'), ((29.5, 48.5), 'white'), ((11.5, 29.5), 'white'), ((48.5, 29.5), 'white')]
+    decor = [('console', (24.5, 24.5)), ('console', (35.5, 35.5)), ('crate', (18.5, 18.5)), ('crate', (41.5, 41.5)),
+             ('crate', (41.5, 18.5)), ('crate', (18.5, 41.5)), ('barrel', (5.5, 5.5)), ('barrel', (54.5, 54.5))]
+    items = [('medkit', (25.0, 25.0)), ('medkit', (35.0, 35.0)), ('armor', (6.0, 54.0)), ('armor', (54.0, 6.0)),
+             ('grenade', (19.0, 19.0)), ('grenade', (41.0, 41.0))]
+    return _arena_cfg(b, 'ARENE  -  STATION ORBITALE', (29.5, 11.5), 0.5 * PI, lights, decor, items=items,
+                      ambient=(0.55, 0.6, 0.72), fog=(8, 12, 26), floor=(52, 58, 70), ceiling=(18, 22, 32),
+                      riser=HULL, particles='dust', flicker=True)
+
+
 LEVELS = {1: level_1(), 2: level_2(), 3: level_3(), 4: level_4(), 5: level_5(), 6: level_6(), 7: level_7(),
           10: level_10(), 20: level_20(), 21: level_21(), 22: level_22(),
           30: level_30(), 31: level_31(), 32: level_32(),
-          60: level_60(), 70: level_70(), 80: level_80(), 81: level_81(), 90: level_90(), 100: level_100()}
+          60: level_60(), 70: level_70(), 80: level_80(), 81: level_81(), 90: level_90(), 100: level_100(),
+          BONUS_LEVEL: level_300(),
+          STAGE_COLONY: stage_colony(), STAGE_SEABED: stage_seabed(), STAGE_KEPLER: stage_kepler(),
+          200: arena_colisee(), 201: arena_citadelle(), 202: arena_station()}
 
 
 def add_grenade_crates(levels, ids):
@@ -1671,6 +2015,9 @@ SECRET_TREASURES = {1: 'plaque', 2: 'medaille', 3: 'journal', 4: 'fossile', 5: '
                     100: 'coeur'}
 
 
+SECRET_WEAPONS = {3: 'mitrailleur', 6: 'sniper'}       # fusil d'assaut : sous-sol ; précision : infirmerie
+
+
 def add_secrets(levels):
     """Creuse derrière une paroi ordinaire une petite cachette (2 x 3 cases) totalement isolée,
     fermée par une paroi secrète (SECRET) qui s'ouvre avec E, et y dépose un trésor."""
@@ -1720,6 +2067,13 @@ def add_secrets(levels):
         tx, ty = x + dx * 2 + 0.5, y + dy * 2 + 0.5
         cfg.setdefault('items', []).append(('treasure:' + tid, (tx, ty)))
         cfg['items'].append((('ammo_plasma' if lvl >= 20 else 'ammo_shotgun'), (x + dx + 0.5 - dy * 0.6, y + dy + 0.5 + dx * 0.6)))
+        gun = SECRET_WEAPONS.get(lvl)
+        if gun:                                         # arme secrète au fond de la cachette, à côté du trésor
+            px, py = -dy, dx
+            cfg['items'].append(('weapon:' + gun, (x + dx * 2 + px + 0.5, y + dy * 2 + py + 0.5)))
+            cfg['items'].append(('ammo_' + gun, (x + dx * 2 - px + 0.5, y + dy * 2 - py + 0.5)))
+            cfg['lights'].append(((x + dx * 2 + px + 0.5, y + dy * 2 + py + 0.5),
+                                  'green' if gun == 'mitrailleur' else 'blue'))
         cfg.setdefault('lights', []).append(((tx, ty), 'candle'))
 
 
@@ -1800,11 +2154,12 @@ ROUTES[21]['key'] = ROUTES[21]['nokey']
 
 # chapitres : niveaux jouables de chaque chapitre (le chapitre 3 est le pilotage du vaisseau)
 CHAPTER_LEVELS = {1: [1, 2, 3, 4, 5, 6, 7], 2: [10], 4: [20, 21, 22], 5: [30, 31, 32], 6: [60], 7: [70],
-                  8: [80, 81], 9: [90], 10: [100]}
-CHAPTER_START = {1: 1, 2: 10, 4: 20, 5: 30, 6: 60, 7: 70, 8: 80, 9: 90, 10: 100}
+                  8: [80, 81], 9: [90], 10: [100], 11: [BONUS_LEVEL]}
+CHAPTER_START = {1: 1, 2: 10, 4: 20, 5: 30, 6: 60, 7: 70, 8: 80, 9: 90, 10: 100, 11: BONUS_LEVEL}
 # enchaînement des niveaux à missions : niveau terminé -> récit -> niveau suivant (None = fin du jeu)
 LEVEL_NEXT = {30: ('k30', 31), 31: ('k31', 32), 32: ('end5', ('ch', 6)), 60: ('k60', ('ch', 7)),
-              70: ('k70', ('ch', 8)), 81: ('k81', ('ch', 9)), 90: ('k90', ('ch', 10)), 100: ('end10', None)}
+              70: ('k70', ('ch', 8)), 81: ('k81', ('ch', 9)), 90: ('k90', ('ch', 10)), 100: ('end10', None),
+              BONUS_LEVEL: ('bonus_end', None)}
 ROUTES[80] = {'nokey': [('lever', 'escalier80', 'LEVIER'), ('stairs', 81, 'ESCALIER')]}
 ROUTES[80]['key'] = ROUTES[80]['nokey']
 
@@ -1822,6 +2177,8 @@ LIGHT_COLORS = {
     'sun': ((0.5, 0.42, 0.3), 6.0),
     'sky': ((0.05, 0.22, 0.42), 2.2),
     'blood': ((0.35, 0.02, 0.03), 2.0),
+    'violet': ((0.6, 0.3, 0.95), 4.5), 'cyan': ((0.2, 0.8, 0.9), 4.0), 'orange': ((1.0, 0.5, 0.15), 4.0),
+    'white': ((0.75, 0.78, 0.85), 4.5),
 }
 
 
@@ -2196,6 +2553,9 @@ class Map:
                     for y in range(y0, y1 + 1):
                         o = self.light_static.get((x, y), (0.0, 0.0, 0.0))
                         self.light_static[(x, y)] = tuple(o[c] + ia[c] - self.ambient[c] for c in range(3))
+        # cases à l'éclairage imposé (ex. le tunnel noir des champions sous la loge de la Reine)
+        for (x, y), lv in self.cfg.get('dark_cells', []):
+            self.light_static[(x, y)] = tuple(lv - self.ambient[c] for c in range(3))
         # la cage d'escalier a son propre éclairage, identique dans les deux niveaux reliés
         for (x, y), (sw, i) in self.stair_cells.items():
             k = 1.0 - 0.035 * i
@@ -2337,7 +2697,7 @@ class Map:
                 self.door_anim_offset = door['offset']
         self.gate_anim_offset = 0.0
         for pos in list(self.gate_anims):
-            off = self.gate_anims[pos] + dt * 0.0009
+            off = self.gate_anims[pos] + dt * self.cfg.get('gate_speed', 0.0009)
             if off >= 1.0:
                 del self.gate_anims[pos]
                 if hasattr(self.game, 'on_gate_opened'):

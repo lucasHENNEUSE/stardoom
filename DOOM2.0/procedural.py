@@ -4454,6 +4454,7 @@ FLOOR_THEMES = {
     'hull': ('plates', 'cables', 'oil'),
     'lair': ('bones', 'embers', 'pustules', 'slime'),
     'alien': ('slime', 'pustules', 'cables', 'crack'),
+    'arena': ('bones', 'stones', 'bones', 'tracks'),          # colisée de la Reine (niveau bonus)
 }
 
 

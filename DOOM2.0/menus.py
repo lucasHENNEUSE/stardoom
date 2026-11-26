@@ -372,22 +372,23 @@ class MenuUI:
         ]),
         ("COMBAT", RED, [
             (["CLIC G"], "tirer (maintenu = rafale)"),
-            (["1", "2", "3"], "pistolet / pompe / plasma"),
-            (["MOLETTE", "R"], "changer d'arme"),
-            (["G"], "lancer une grenade"),
-            (["V"], "couteau (de dos : mort net)"),
+            (["1", "2", "3", "5", "6"], "choisir son arme"),
+            (["C"], "roue des armes (ou clic milieu)"),
+            (["CLIC D"], "lunette du fusil de precision"),
+            (["G", "V"], "grenade / couteau"),
         ]),
         ("EQUIPEMENT", AMBER, [
             (["TAB", "M"], "MONTRE TACTIQUE"),
             ([], "carte holo des etages + stats, le jeu continue"),
             (["L"], "lampe torche du casque"),
             (["4"], "extincteur (vise le feu)"),
+            (["MOLETTE"], "arme suivante / zoom lunette"),
         ]),
         ("INTERACTIONS", (120, 255, 150), [
             (["E"], "portes, leviers, boutons"),
             (["E"], "sas, bouton d'ascenseur"),
             (["E", "MAINTENU"], "souder une breche"),
-            ([], "poser une charge, sceller un nid"),
+            (["E", "MAINTENU"], "arene : poser / desamorcer la bombe"),
         ]),
         ("JEEP", (255, 150, 90), [
             (["E"], "monter / descendre"),
@@ -399,7 +400,7 @@ class MenuUI:
             (["ECHAP"], "pause, parametres"),
             (["F11"], "plein ecran"),
             ([], "Paroi qui sonne creux : un tresor"),
-            ([], "Bornes O2 vertes : de l'air"),
+            (["B", "TAB"], "arene : magasin / scores"),
         ]),
     ]
 
@@ -664,9 +665,9 @@ MenuUI.draw_confirm = _draw_confirm
 # =============================================================================
 class Lobby:
     COOP_ROWS = ['NOM', 'COULEUR', 'MODE', 'HEBERGER', 'IP', 'REJOINDRE', 'RETOUR']
-    ARENA_ROWS = ['NOM', 'COULEUR', 'MODE', 'CARTE', 'BOTS', 'NIVEAU', 'MANCHES', 'HEBERGER', 'IP', 'REJOINDRE',
+    ARENA_ROWS = ['NOM', 'COULEUR', 'MODE', 'JEU', 'CARTE', 'BOTS', 'NIVEAU', 'MANCHES', 'ALLIE', 'HEBERGER', 'IP', 'REJOINDRE',
                   'LANCER', 'RETOUR']
-    CYCLE = ('COULEUR', 'MODE', 'CARTE', 'BOTS', 'NIVEAU', 'MANCHES')       # gauche / droite pour changer
+    CYCLE = ('COULEUR', 'MODE', 'JEU', 'CARTE', 'BOTS', 'NIVEAU', 'MANCHES', 'ALLIE')   # gauche / droite
 
     def __init__(self, game):
         self.game = game
@@ -678,6 +679,8 @@ class Lobby:
         self.bots = 3
         self.skill_i = 1
         self.rounds = 5
+        self.game_i = 0              # mode de jeu de l'arène (SURVIE, MATCH A MORT...)
+        self.allies = False          # modes en équipe : l'invité est mon coéquipier (sinon adversaire)
 
     @property
     def ROWS(self):
@@ -697,9 +700,17 @@ class Lobby:
             self.bots = (self.bots + d) % (len(COLOR_NAMES) - 1)     # une couleur libre par bot (2 joueurs)
         elif name == 'NIVEAU':
             self.skill_i = (self.skill_i + d) % len(BOT_LEVELS)
+        elif name == 'ALLIE':
+            self.allies = not self.allies
+        elif name == 'JEU':
+            from arena import MODES, OBJECTIVES
+            self.game_i = (self.game_i + d) % len(MODES)
+            opts = OBJECTIVES[MODES[self.game_i]]
+            self.rounds = opts[min(1, len(opts) - 1)]
         elif name == 'MANCHES':
-            opts = [3, 5, 7, 10, 15]
-            i = opts.index(self.rounds) if self.rounds in opts else 1
+            from arena import MODES, OBJECTIVES
+            opts = OBJECTIVES[MODES[self.game_i]]
+            i = opts.index(self.rounds) if self.rounds in opts else 0
             self.rounds = opts[(i + d) % len(opts)]
         if self.game.sound.ui_blips:
             self.game.sound.ui_blips[0].play()
@@ -714,8 +725,9 @@ class Lobby:
             return
         if not net.connected and self.bots == 0:
             self.bots = 1                       # seul : il faut au moins un adversaire
+        from arena import MODES
         cfg = {'lvl': ARENA_MAPS[self.map_i], 'bots': self.bots, 'skill': BOT_LEVELS[self.skill_i],
-               'rounds': self.rounds}
+               'rounds': self.rounds, 'mode': MODES[self.game_i], 'allies': self.allies}
         g.sound.npc_shot.play()
         start_host(g, cfg)
 
@@ -833,7 +845,8 @@ class Lobby:
         now = pg.time.get_ticks()
         arena = self.mode == 'ARENE'
         ui.glow_text(screen, ui.f_big, "MULTIJOUEUR  -  " + ("ARENE" if arena else "COOPERATIF"), RED, (HALF_WIDTH, 36))
-        sub = ui.text(ui.f_sub, "CHACUN POUR SOI  -  MANCHES, ARGENT, ARMES, BOTS" if arena else
+        from arena import MODES as _M, MODE_INFO as _MI
+        sub = ui.text(ui.f_sub, _M[self.game_i] + "  :  " + _MI[_M[self.game_i]].upper() if arena else
                       "2 JOUEURS  -  2 ORDINATEURS  -  EN TEMPS REEL", (200, 150, 140))
         screen.blit(sub, sub.get_rect(center=(HALF_WIDTH, 68)))
         # aperçu du soldat qui tourne sur lui-même, dans la couleur choisie
@@ -851,10 +864,10 @@ class Lobby:
         nm = ui.text(ui.f_head, o['mp_name'] or '...', col)
         screen.blit(nm, nm.get_rect(center=(panel.centerx, panel.top + 26)))
         # lignes de réglage
-        from arena import ARENA_MAPS, BOT_LEVELS
+        from arena import ARENA_MAPS, BOT_LEVELS, MODES, OBJ_LABEL, MODE_INFO
         from map import LEVELS
         if arena:
-            x0, y0, sp, rh = 60, 86, 33, 29
+            x0, y0, sp, rh = 60, 84, 28, 25
         else:
             x0, y0, sp, rh = 60, 100, 46, 38
         self.rects = {}
@@ -867,7 +880,8 @@ class Lobby:
             label = {'NOM': 'NOM', 'COULEUR': 'COULEUR', 'HEBERGER': 'HEBERGER UNE PARTIE',
                      'IP': "IP DE L'HOTE", 'REJOINDRE': 'REJOINDRE LA PARTIE', 'RETOUR': 'RETOUR',
                      'MODE': 'MODE', 'CARTE': 'CARTE', 'BOTS': 'BOTS', 'NIVEAU': 'NIVEAU DES BOTS',
-                     'MANCHES': 'MANCHES A GAGNER',
+                     'MANCHES': OBJ_LABEL[MODES[self.game_i]] + ' A GAGNER', 'JEU': 'MODE DE JEU',
+                     'ALLIE': 'EN EQUIPE, L\'INVITE EST',
                      'LANCER': "LANCER L'ARENE" if net.connected else "LANCER SEUL CONTRE LES BOTS"}[name]
             if name == 'HEBERGER' and net.role == 'host' and net.connected:
                 label = "LANCER L'ARENE" if arena else "CHOISIR LE CHAPITRE ET LANCER"
@@ -888,15 +902,17 @@ class Lobby:
                 pg.draw.rect(screen, col, (cx - 96, r.centery - 10, 20, 20))
                 ct = ui.text(ui.f_hud_big, o['mp_color'], col)
                 screen.blit(ct, ct.get_rect(midleft=(cx - 66, r.centery)))
-            if name in ('MODE', 'CARTE', 'BOTS', 'NIVEAU', 'MANCHES'):
+            if name in ('MODE', 'JEU', 'CARTE', 'BOTS', 'NIVEAU', 'MANCHES', 'ALLIE'):
                 val = {'MODE': self.mode,
                        'CARTE': LEVELS[ARENA_MAPS[self.map_i]]['name'][:30],
                        'BOTS': str(self.bots),
                        'NIVEAU': BOT_LEVELS[self.skill_i],
-                       'MANCHES': str(self.rounds)}[name]
-                cx = r.left + 360
-                pg.draw.polygon(screen, BONE, [(cx - 170, r.centery), (cx - 160, r.centery - 7), (cx - 160, r.centery + 7)])
-                pg.draw.polygon(screen, BONE, [(cx + 170, r.centery), (cx + 160, r.centery - 7), (cx + 160, r.centery + 7)])
+                       'JEU': MODES[self.game_i],
+                       'ALLIE': 'COEQUIPIER' if self.allies else 'ADVERSAIRE',
+                       'MANCHES': str(self.rounds) if MODES[self.game_i] != 'COURSE AUX ARMES' else '6 ARMES'}[name]
+                cx = r.left + 375
+                pg.draw.polygon(screen, BONE, [(cx - 155, r.centery), (cx - 145, r.centery - 7), (cx - 145, r.centery + 7)])
+                pg.draw.polygon(screen, BONE, [(cx + 155, r.centery), (cx + 145, r.centery - 7), (cx + 145, r.centery + 7)])
                 vt = ui.text(ui.f_hud if name == 'CARTE' else ui.f_hud_big, val, AMBER if sel else BONE)
                 screen.blit(vt, vt.get_rect(center=(cx, r.centery)))
         # état de la connexion

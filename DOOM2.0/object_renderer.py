@@ -143,6 +143,7 @@ class ObjectRenderer:
     # ================================================================ niveaux
     def set_level(self):
         cfg = self.game.map.cfg
+        self.set_gate_texture(cfg.get('gate_tex'))
         fog = cfg['fog']
         floor = cfg['floor']
         ceil = cfg['ceiling']
@@ -294,6 +295,24 @@ class ObjectRenderer:
                 faces.append(surf)
         return faces
 
+    def set_gate_texture(self, kind):
+        """Herse en fer forgé du colisée (niveau bonus) ou porte blindée habituelle."""
+        if kind == getattr(self, '_gate_kind', None):
+            return
+        if not hasattr(self, '_gate_blast'):
+            self._gate_blast = self.gate_image.copy()
+        if kind == 'herse':
+            from bonus import make_herse_texture
+            src = make_herse_texture(self.gate_image.get_width())
+        else:
+            src = self._gate_blast
+        self.gate_image.blit(src, (0, 0))
+        self._last_gate_off = -1
+        self._gate_kind = kind
+        rc = getattr(self.game, 'raycasting', None)
+        if rc is not None:
+            rc._col_cache.clear()
+
     # ================================================================ textures animées
     def update_dynamic_textures(self):
         now = pg.time.get_ticks()
@@ -308,8 +327,8 @@ class ObjectRenderer:
         alias[133] = ('btn_down' if elr.get('sign', 1) > 0 else 'btn_up') if (elr and elr.get('ride')) else 133
         av = getattr(gm, 'active_valve', None)                 # le volant de la vanne tourne
         alias[120] = f"valve_{int(gm.valve_prog.get(av, 0.0) * 36) % 12}" if av else 'valve_0'
-        # portail en cours d'ouverture : gyrophares qui clignotent
-        if gm.gate_anims and (now // 250) % 2 == 0:
+        # portail en cours d'ouverture : gyrophares qui clignotent (pas sur la herse du colisée)
+        if gm.gate_anims and (now // 250) % 2 == 0 and gm.cfg.get('gate_tex') != 'herse':
             alias[60] = alias['gate_s'] = 'gate_on'
         else:
             alias[60] = 'gate_s'
@@ -452,10 +471,12 @@ class ObjectRenderer:
     def draw_hud_layer(self):
         """Interface dessinée après l'arme (vue depuis l'intérieur du casque)."""
         t = self.boot_time()
-        if t is None or t >= 1950:          # le casque n'est visible qu'une fois enfilé
+        scoped = getattr(self.game, 'scope', None) is not None and self.game.scope.level > 0.55
+        if (t is None or t >= 1950) and not scoped:     # le casque n'est visible qu'une fois enfilé
             self.draw_visor()
             self.draw_helmet()
-        self.draw_crosshair()
+        if not scoped:
+            self.draw_crosshair()
         if self.hud_on('compass'):
             self.draw_objective_marker()
         self.draw_hud()
@@ -1394,6 +1415,8 @@ class ObjectRenderer:
             return
         if getattr(self.game.player, 'ads', 0.0) > 0.3 or getattr(self.game, 'driving', None):
             return                                          # en visée / au volant : pas de viseur
+        if self.game.weapon.current_weapon == 'sniper':
+            return                                          # fusil de précision : on vise avec la lunette
         p = self.game.player
         gap = 6 + (6 if p.moving else 0) + (8 if self.game.weapon.reloading else 0)
         cx, cy = HALF_WIDTH, HALF_HEIGHT
@@ -1774,7 +1797,7 @@ class ObjectRenderer:
         sweep = pg.time.get_ticks() * 0.004
         pg.draw.line(surf, (80, 220, 255, 120), (half, half), (half + math.cos(sweep) * half, half + math.sin(sweep) * half), 2)
         net = getattr(self.game, 'net', None)                # coéquipier : sur le radar, ou flèche au bord
-        if net is not None and net.connected and net.same_level():
+        if net is not None and net.connected and net.same_level() and getattr(self.game, 'arena', None) is None:
             mx, my = net.remote['x'] - px, net.remote['y'] - py
             if abs(mx) < radius and abs(my) < radius:
                 net.mate_marker(surf, half + mx * cell, half + my * cell, 0.8, label=False)

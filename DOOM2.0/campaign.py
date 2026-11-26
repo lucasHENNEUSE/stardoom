@@ -17,6 +17,7 @@ CHAPTERS = {
     8: ("L'ASILE KRONOS", "Deux etages dans le noir : reunis les fragments du sceau, detruis l'autel."),
     9: ('LA RUCHE', "Scelle les 6 nids et extermine la ruche."),
     10: ('LE DEVOREUR', "L'antre du monstre originel. Le combat final."),
+    11: ("L'ARENE DES CHAMPIONS", "BONUS (les 20 tresors) : le colisee de la Reine. Survis a ses champions, puis tue-la."),
 }
 
 SCEN = 'resources/scenario/'
@@ -241,9 +242,37 @@ STORY['end10'] = [
         "                                        STARDOOM"]},
 ]
 
+# --- NIVEAU BONUS (les 20 trésors) : l'arène des champions de la Reine
+STORY['bonus'] = [
+    {'title': "L'ARENE DES CHAMPIONS", 'video': 'resources/videos/bonus.mp4', 'audio': 'arrivee_bonus.ogg',
+     'lines': []},
+]
+STORY['bonus_end'] = [
+    {'title': "LA REINE EST MORTE", 'heart': True, 'lines': [
+        "La Reine s'effondre dans le sable. Sa bave verte fume encore.",
+        "Dans les gradins, des milliers de monstres se taisent d'un coup... puis s'enfuient en hurlant.",
+        "Le colisee se vide. Il ne reste que le vent, les braseros, et toi.",
+        "Sans Roi et sans Reine, la Ruche n'a plus de coeur.",
+        "Les oeufs qu'elle couvait ne s'ouvriront jamais."]},
+    {'title': "LES VINGT TRESORS", 'heart': True, 'lines': [
+        "Tu poses les vingt objets sur le trone vide, un par un.",
+        "La plaque, la medaille, le journal, la poupee... tous ceux qu'ils avaient emportes.",
+        "Ils ne reviendront pas. Mais ils ne seront pas oublies.",
+        "Pour la premiere fois depuis la lune rouge, tu enleves ton casque.",
+        "L'air de la Ruche sent la cendre. Et, tres loin, la pluie."]},
+    {'title': "FIN ALTERNATIVE", 'lines': [
+        "\"Soldat... ici Okafor. Les signaux se sont tus. Tous. Partout.\"",
+        "\"Tu n'as pas seulement gagne une guerre. Tu l'as empechee de recommencer.\"",
+        "",
+        "Merci d'avoir trouve tous les tresors de",
+        "",
+        "                                        STARDOOM"]},
+]
+
 # introduction de chaque chapitre quand on le lance depuis le menu CHAPITRES
 CHAPTER_INTRO = {2: STORY['end1'][2:], 3: STORY['end2'][1:], 4: STORY['briefing'], 5: STORY['ch5'],
-                 6: STORY['ch6'], 7: STORY['ch7'], 8: STORY['ch8'], 9: STORY['ch9'], 10: STORY['ch10']}
+                 6: STORY['ch6'], 7: STORY['ch7'], 8: STORY['ch8'], 9: STORY['ch9'], 10: STORY['ch10'],
+                 11: STORY['bonus']}
 # récit d'entrée d'un chapitre quand on l'enchaîne depuis le précédent
 for _k, _ch in (('end5', 'ch6'), ('k60', 'ch7'), ('k70', 'ch8'), ('k81', 'ch9'), ('k90', 'ch10')):
     STORY[_k] = STORY[_k] + STORY[_ch]

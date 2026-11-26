@@ -1,11 +1,12 @@
 from sprite_object import load_folder
+from gunmodel import ModelGunMixin
 from settings import *
 import pygame as pg
 import math
 import random
 
 
-class Weapon:
+class Weapon(ModelGunMixin):
     INVENTORY = {
         'pistolet': {'path': 'resources/sprites/weapon/shotgun/pistolet', 'scale': 0.35, 'time': 75,
                      'damage': 26, 'label': 'PISTOLET'},
@@ -16,8 +17,15 @@ class Weapon:
                        'time': 60, 'damage': 0, 'label': 'EXTINCTEUR'},
         'plasma': {'path': 'resources/sprites/weapon/shotgun', 'scale': 0.25, 'time': 40,
                    'damage': 58, 'label': 'FUSIL A PLASMA', 'procedural': True},
+        # armes cachées dans la campagne (une cachette secrète chacune) et achetables dans l'arène
+        'mitrailleur': {'path': 'resources/sprites/weapon/mitrailleur/mitrailleur.png', 'model': True,
+                        'time': 92, 'damage': 24, 'label': "FUSIL D'ASSAUT",
+                        'muzzle': (242, 130), 'eject': (300, 255), 'height': 0.47, 'flash': 1.0},
+        'sniper': {'path': 'resources/sprites/weapon/sniper/sniper.png', 'model': True,
+                   'time': 1250, 'damage': 165, 'label': 'FUSIL DE PRECISION',
+                   'muzzle': (241, 74), 'eject': (335, 335), 'height': 0.5, 'flash': 1.7},
     }
-    ORDER = ['pistolet', 'shotgun', 'plasma', 'extincteur']
+    ORDER = ['pistolet', 'shotgun', 'plasma', 'mitrailleur', 'sniper', 'extincteur']
 
     def __init__(self, game):
         self.game = game
@@ -182,6 +190,10 @@ class Weapon:
     # --------------------------------------------------------------- chargement
     def load_weapon(self, name):
         conf = self.weapon_inventory[name]
+        if conf.get('model'):                           # arme sur une seule image, animée par le code
+            self.load_model(name, conf)
+            return
+        self.model = None
         if conf.get('single'):                          # arme dessinée sur une seule image (extincteur)
             raw = [pg.image.load(conf['path']).convert_alpha()]
             sc = WIDTH * 0.92 / raw[0].get_width()
@@ -218,6 +230,9 @@ class Weapon:
         self.anim_prev = pg.time.get_ticks()
         self.kick = 1.0
         self.flash_time = pg.time.get_ticks()
+        if getattr(self, 'model', None) is not None:
+            self.kick = 0.45 if self.model['name'] == 'mitrailleur' else 1.0
+            self.on_model_shot()
 
     def dry_fire(self):
         self.dry_until = pg.time.get_ticks() + 350
@@ -237,7 +252,7 @@ class Weapon:
 
     def auto_switch(self):
         for name in self.unlocked_weapons:
-            if name not in (self.current_weapon, 'extincteur') and self.game.player.ammo[name] > 0:
+            if name not in (self.current_weapon, 'extincteur') and self.game.player.ammo.get(name, 0) > 0:
                 self.switch_to(name)
                 return True
         return False
@@ -294,6 +309,7 @@ class Weapon:
 
     def update(self):
         dt = self.game.delta_time
+        self.update_model_fx(dt)
         self.animate_shot()
         self.animate_switch(dt)
         self.weapon_bobbing(dt)
@@ -616,7 +632,7 @@ class Weapon:
             self.draw_placing(self.game.screen, now0)
             return
         ads = getattr(self.game.player, 'ads', 0.0)
-        if ads > 0.55 and self.switch_state is None:        # visée : organe de visée détaillé
+        if ads > 0.55 and self.switch_state is None and getattr(self, 'model', None) is None:
             self.draw_sights(self.game.screen, now0, ads)
             return
         self._ads_dip = ads * 260                           # l'arme glisse vers le centre en montant
@@ -630,6 +646,10 @@ class Weapon:
             self._dip = math.sin(math.pi * tm) * 160
         elif 0 <= tt < 1:                                   # lancer de grenade : l'arme s'abaisse
             self._dip = math.sin(math.pi * tt) * 120
+        ar = getattr(self.game, 'arena', None)
+        if ar is not None and ar.knife_only():              # course aux armes : couteau seul
+            self.draw_knife(self.game.screen, tm if 0 <= tm < 1 else 0.12)
+            return
         self._draw_gun()
         if 0 <= tm < 1:
             self.draw_knife(self.game.screen, tm)           # la lame passe devant l'arme
@@ -720,6 +740,9 @@ class Weapon:
         screen.blit(surf, r.topleft)
 
     def _draw_gun(self):
+        if getattr(self, 'model', None) is not None:
+            self.draw_model()
+            return
         x, y = self.base_weapon_pos
         y += self._dip + getattr(self, '_ads_dip', 0.0)
         if self.weapon_inventory[self.current_weapon].get('single') and self.switch_state is None:

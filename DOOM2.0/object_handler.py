@@ -122,6 +122,9 @@ class ObjectHandler:
         for kind, pos in cfg.get('items', []):
             self.spawn_item(kind, pos)
 
+        if cfg.get('bonus_arena'):                               # colisée : public, Reine, gardes
+            from bonus import populate
+            populate(game, self)
         for pos, kind in cfg.get('guards', []):
             if kind == 'cyber' and self.difficulty == 'FACILE':
                 kind = 'mv'
@@ -152,6 +155,17 @@ class ObjectHandler:
             item = AmmoItem(game, AMMO_PATHS['shotgun'], pos, 'plasma', 30)
             item.image = item.image.copy()
             item.image.fill((90, 190, 255, 255), special_flags=pg.BLEND_RGBA_MULT)
+            self.add_sprite(item)
+        elif kind.startswith('weapon:'):
+            name = kind.split(':', 1)[1]
+            if name not in game.weapon.unlocked_weapons or getattr(game, 'arena', None) is not None:
+                self.add_sprite(WeaponItem(game, name, pos))
+        elif kind in ('ammo_mitrailleur', 'ammo_sniper'):
+            t = kind[5:]
+            item = AmmoItem(game, AMMO_PATHS['pistolet'], pos, t, 30 if t == 'mitrailleur' else 5)
+            item.image = item.image.copy()
+            item.image.fill((255, 200, 90, 255) if t == 'mitrailleur' else (120, 210, 255, 255),
+                            special_flags=pg.BLEND_RGBA_MULT)
             self.add_sprite(item)
         elif kind == 'armor':
             self.add_sprite(ArmorItem(game, pos))
@@ -234,6 +248,8 @@ class ObjectHandler:
         blocked = set(gmap.fire_cells) | set(gmap.gates) | gmap.liquid | set(gmap.stair_cells)
         cells = [c for c in self.spawn_dist if c in gmap.floor_cells and c not in blocked
                  and self.spawn_dist[c] >= 4]
+        if not cells or gmap.cfg.get('stage'):          # (décor de cinématique : rien à ramasser)
+            return
         # les culs-de-sac sont privilégiés : l'exploration est récompensée
         weights = [3.0 if self.openness(c) <= 4 else 1.0 for c in cells]
         plan = []   # les munitions se récupèrent désormais sur les corps des monstres
@@ -334,7 +350,8 @@ class ObjectHandler:
 
     # ---------------------------------------------------------- décors
     THEME_OF_LEVEL = {10: 'rock', 20: 'aqua', 21: 'aqua', 22: 'flesh', 31: 'ice', 32: 'alien', 60: 'sand',
-                      70: 'hull', 80: 'asylum', 81: 'asylum', 90: 'flesh', 100: 'lair'}
+                      70: 'hull', 80: 'asylum', 81: 'asylum', 90: 'flesh', 100: 'lair',
+                      300: 'arena'}
 
     def spawn_floor_decals(self):
         """Sème des décors au sol dans tout le niveau, assortis au lieu (stables d'une partie à l'autre)."""

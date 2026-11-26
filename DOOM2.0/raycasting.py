@@ -218,7 +218,7 @@ class RayCasting:
                 door_tex[di] = val[dh]
                 door_cx[di] = mxa[dh]
                 door_cy[di] = mya[dh]
-                door_pf[di] = pf[di]
+                door_pf[di] = fh_np[gy[dh], gx[dh]]       # (sol de la case de la porte, pas celui d'où vient le rayon)
                 h = h & ~dh
             opn = ~h
             if opn.any():

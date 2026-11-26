@@ -42,7 +42,10 @@ class Player:
         self.rel = 0
         self.moving = False
         self.sprinting = False
-        self.ammo = {'shotgun': 0, 'pistolet': 48, 'plasma': 0, 'grenade': 2, 'extincteur': 0}
+        self.ammo = {'shotgun': 0, 'pistolet': 48, 'plasma': 0, 'grenade': 2, 'extincteur': 0,
+                     'mitrailleur': 0, 'sniper': 0}
+        self.bloom = 0.0                # fusil d'assaut : la dispersion grandit en tir continu
+        self.last_shot = -9999
         self.next_throw = 0
         self.next_melee = 0
         self.ads = 0.0                  # visée (0 = hanche, 1 = à l'oeil)
@@ -137,6 +140,10 @@ class Player:
         weapon = self.game.weapon
         if weapon.reloading or self.health <= 0:
             return
+        ar = getattr(self.game, 'arena', None)
+        if ar is not None and ar.knife_only():           # course aux armes, dernier palier : couteau
+            self.melee()
+            return
         current = weapon.current_weapon
         if getattr(self.game, 'holo', None) and self.game.holo.visible:
             return                                  # la main tient la montre
@@ -145,7 +152,7 @@ class Player:
             return
         if current == 'plasma' and weapon.overheated:
             return                              # bobines en surchauffe : impossible de tirer
-        if self.ammo[current] <= 0:
+        if self.ammo.get(current, 0) <= 0:
             if weapon.auto_switch():
                 return
             self.game.object_renderer.notify("PLUS DE MUNITIONS !", (255, 80, 80))
@@ -156,8 +163,22 @@ class Player:
         net = getattr(self.game, 'net', None)
         if net is not None:
             net.fire_count += 1                     # (le coéquipier entend le tir et voit l'éclair)
+        now = pg.time.get_ticks()
+        snd = self.game.sound
         if current == 'pistolet':
             self.game.sound.tir_pistolet.play()
+        elif current == 'mitrailleur':
+            if getattr(snd, 'rifle_shots', None):
+                random.choice(snd.rifle_shots).play()
+            # recul réel : la visée monte et dévie un peu à chaque balle (rafale = contrôler la souris)
+            self.pitch = min(MAX_PITCH, self.pitch + 2.2 + self.bloom * 0.05)
+            self.angle = (self.angle + random.uniform(-0.006, 0.006) * (1 + self.bloom / 20)) % math.tau
+            self.bloom = min(26.0, (self.bloom if now - self.last_shot < 260 else 0.0) + 3.2)
+        elif current == 'sniper':
+            if getattr(snd, 'sniper_shot', None):
+                snd.sniper_shot.play()
+            self.pitch = min(MAX_PITCH, self.pitch + 9)
+            self.angle = (self.angle + random.uniform(-0.01, 0.01)) % math.tau
         elif current == 'plasma':
             snd = self.game.sound
             random.choice(getattr(snd, 'plasma_shots', [snd.plasma])).play()
@@ -167,12 +188,18 @@ class Player:
         self.shot = True
         weapon.start_shot()
         rc = self.game.raycasting
-        rc.flash = {'shotgun': 0.45, 'plasma': 0.38}.get(current, 0.3)
-        rc.add_shake({'shotgun': 6, 'plasma': 3.5}.get(current, 2.5))
-        self.recoil += {'shotgun': 14, 'plasma': 4}.get(current, 5)  # recul visuel
+        rc.flash = {'shotgun': 0.45, 'plasma': 0.38, 'mitrailleur': 0.3, 'sniper': 0.6}.get(current, 0.3)
+        rc.add_shake({'shotgun': 6, 'plasma': 3.5, 'mitrailleur': 2.4, 'sniper': 9}.get(current, 2.5))
+        self.recoil += {'shotgun': 14, 'plasma': 4, 'mitrailleur': 3.5, 'sniper': 26}.get(current, 5)  # recul visuel
+        self.last_shot = now
 
-        spread = {'shotgun': 46, 'plasma': 22}.get(current, 10)
+        spread = {'shotgun': 46, 'plasma': 22, 'mitrailleur': 12 + self.bloom, 'sniper': 90}.get(current, 10)
         spread *= 1 - 0.65 * self.ads                       # en visée : tir bien plus précis
+        scope = getattr(self.game, 'scope', None)
+        if current == 'sniper' and scope is not None and scope.level > 0.9:
+            spread = 1 + (14 if self.moving else 0) + scope.sway_amount() * 6   # dans la lunette : précis
+        if current == 'sniper' and scope is not None:
+            scope.on_shot()
         if getattr(self.game, 'arena', None) is not None:   # arène : on vise les autres joueurs et les bots
             self.game.arena.player_shot(current, spread, weapon.damage)
             return
@@ -195,10 +222,15 @@ class Player:
                     dmg *= 2.2
                 if is_npc and current == 'shotgun' and target.dist < 2.3:
                     dmg = max(dmg, target.health + 60)               # bout portant : déchiqueté
+                self.game.last_shot = (pg.time.get_ticks(), current, headshot, (self.x, self.y))
+                if is_npc and target.alive:                          # chiffre de dégâts en 3D (comme dans l'arène)
+                    tz = self.game.map.floor_at(target.x, target.y) + (0.62 if headshot else 0.45)
+                    self.game.fx3d.number(target.x, target.y, tz, int(min(dmg, target.health + 0.5)),
+                                          (255, 70, 50) if headshot else (255, 230, 90), big=headshot)
                 target.take_damage(dmg)
-                if is_npc and current in ('shotgun', 'plasma'):   # impact lourd : le monstre recule
+                if is_npc and current in ('shotgun', 'plasma', 'sniper'):   # impact lourd : le monstre recule
                     target.knockback(math.atan2(target.y - self.y, target.x - self.x),
-                                     0.32 if current == 'shotgun' else 0.18)
+                                     {'shotgun': 0.32, 'sniper': 0.45}.get(current, 0.18))
                 if is_npc:
                     rnd = self.game.object_renderer
                     away = math.atan2(target.y - self.y, target.x - self.x)
@@ -215,6 +247,9 @@ class Player:
                                 break
             if hasattr(target, 'attack_dist'):
                 self.game.object_renderer.hitmarker(not target.alive)
+            tz = self.game.map.floor_at(target.x, target.y) + 0.38
+            self.shot_tracers(current, (target.x, target.y, tz))
+            self.game.fx3d.impact(target.x, target.y, tz, (200, 40, 30), 4)
         else:
             self.wall_impact()
         self.game.object_handler.alert_noise(13)
@@ -268,6 +303,7 @@ class Player:
         n = best[1]
         sneak = not n.alerted
         dmg = 55 * (3 if sneak else 1)
+        game.last_shot = (now, 'couteau', False, (self.x, self.y))
         n.take_damage(dmg)
         n.knockback(math.atan2(n.y - self.y, n.x - self.x), 0.35)
         game.raycasting.add_shake(4)
@@ -278,6 +314,23 @@ class Player:
             game.object_renderer.notify("EXECUTION SILENCIEUSE", (255, 60, 50), big=True)
         game.object_handler.alert_noise(4)
 
+    def shot_tracers(self, current, end):
+        """Traçantes 3D du tir (comme dans l'arène) : du canon jusqu'à l'impact ; gerbe de plombs au pompe."""
+        fx = self.game.fx3d
+        a = self.angle
+        sx = self.x + math.cos(a) * 0.32 + math.cos(a + math.pi / 2) * 0.09
+        sy = self.y + math.sin(a) * 0.32 + math.sin(a + math.pi / 2) * 0.09
+        sz = self.eye_z - 0.11
+        col = {'plasma': (110, 200, 255), 'sniper': (255, 240, 210)}.get(current, (255, 220, 140))
+        life = {'sniper': 260, 'plasma': 140}.get(current, 100)
+        fx.tracer((sx, sy, sz), end, col, life, 3 if current == 'sniper' else 2)
+        if current == 'shotgun':
+            d = math.hypot(end[0] - self.x, end[1] - self.y)
+            for _ in range(4):
+                b = a + random.uniform(-0.06, 0.06)
+                fx.tracer((sx, sy, sz), (self.x + math.cos(b) * d, self.y + math.sin(b) * d, end[2] + random.uniform(-0.12, 0.12)),
+                          col, 80, 1)
+
     def wall_impact(self):
         """Étincelles et poussière là où la balle touche le mur visé."""
         rc = self.game.raycasting
@@ -285,6 +338,10 @@ class Player:
             return
         depth = rc.ray_casting_result[HALF_NUM_RAYS][0]
         if depth > 18:
+            d = 18.0                                        # trop loin : la traçante se perd au loin
+            self.shot_tracers(self.game.weapon.current_weapon,
+                              (self.x + math.cos(self.angle) * d, self.y + math.sin(self.angle) * d,
+                               self.eye_z + (self.pitch + self.recoil) * d / SCREEN_DIST))
             return
         d = depth * 0.97
         x = self.x + math.cos(self.angle) * d
@@ -293,6 +350,9 @@ class Player:
         z = max(0.05, min(1.5, z + self.z - self.game.map.floor_at(x, y)))
         blue = self.game.weapon.current_weapon == 'plasma'
         self.game.object_renderer.spawn_sparks(x, y, z, self.angle + math.pi, blue=blue)
+        wz = self.game.map.floor_at(x, y) + z
+        self.shot_tracers(self.game.weapon.current_weapon, (x, y, wz))
+        self.game.fx3d.impact(x, y, wz, (150, 200, 255) if blue else (255, 210, 120), 6)
         # l'impact reste marqué sur le mur (trou de balle / brûlure de plasma)
         from sprite_object import BulletHole
         oh = self.game.object_handler
@@ -619,6 +679,8 @@ class Player:
     def apply_look(self, rx, ry):
         game = self.game
         sens = game.mouse_sensitivity * (1 - 0.5 * getattr(self, 'ads', 0.0))   # visée : souris plus fine
+        if getattr(game, 'scope', None) is not None:
+            sens *= game.scope.sens_mult()               # lunette : la souris suit le grossissement
         self.rel = rx
         self.angle = (self.angle + rx * sens) % math.tau
         invert = -1 if game.invert_y else 1
@@ -645,6 +707,10 @@ class Player:
         self.rel = 0
         if not game.mouse_captured:
             self._mprev = None
+            return
+        if getattr(game, 'wheel', None) is not None and game.wheel.open:     # la roue des armes prend la souris
+            game.mouse_dx = game.mouse_dy = 0
+            self._mprev = pg.mouse.get_pos()
             return
         if game.mouse_mode == 'relatif':
             # déplacements bruts accumulés depuis la dernière image : la vue suit la souris 1:1
@@ -731,6 +797,8 @@ class Player:
         else:
             self.sprinting = bool(any(keys[k] for k in SPRINT_KEYS) and fwd > 0)
         speed = PLAYER_SPEED * (PLAYER_SPRINT_MULT if self.sprinting else 1.0)
+        if getattr(self.game, 'arena', None) is not None:
+            speed *= self.game.arena.speed_mult()       # orbe de vitesse
         speed *= 1 - 0.4 * getattr(self, 'ads', 0.0)          # en visée, on avance prudemment
         if self.in_liquid:
             speed *= 0.6  # on patauge dans le liquide toxique
@@ -859,7 +927,7 @@ class Player:
         self.movement()
         self.update_height()
         held = pg.mouse.get_pressed()[0]
-        if held and self.game.mouse_captured:
+        if held and self.game.mouse_captured and not self.game.wheel.open:
             self.fire()
         self.update_ads()
         self.recover_health()

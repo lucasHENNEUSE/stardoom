@@ -28,7 +28,7 @@ import pygame as pg
 from settings import WIDTH, HEIGHT, HALF_WIDTH, HALF_HEIGHT, SCREEN_DIST, SCALE
 
 PORT = 50777
-VERSION = 1
+VERSION = 2
 
 
 def local_ips():
@@ -548,6 +548,8 @@ class Session:
 
     def on_remote_fire(self, m):
         g = self.game
+        if getattr(g, 'arena', None) is not None:
+            return                                  # arène : les tirs arrivent par 'ashot' (traçante + son)
         if not self.same_level():
             return
         self.flash_until = pg.time.get_ticks() + 90
@@ -725,7 +727,8 @@ class Session:
             surf.blit(t, (x + k + 4, y - t.get_height() // 2))
 
     # ------------------------------------------------------------ affichage de l'autre joueur
-    ARENA_MSGS = ('around', 'ast', 'ahit', 'admg', 'adie', 'akill', 'abuy', 'agive', 'aboom', 'aend', 'aquit')
+    ARENA_MSGS = ('around', 'ast', 'ahit', 'admg', 'adie', 'akill', 'abuy', 'agive', 'aboom', 'aend', 'aquit',
+                  'aspawn', 'ashot', 'aorb')
 
     def update_remote_sprite(self):
         if getattr(self.game, 'arena', None) is not None:
@@ -815,10 +818,23 @@ class RemotePlayerSprite:
         to_viewer = math.atan2(p.y - self.y, p.x - self.x)
         rel = (to_viewer - st['a']) % math.tau
         idx = int((rel + math.pi / 8) / (math.pi / 4)) % 8
-        img = self.views[idx]
+        from soldier import soldier_frames                 # soldat animé (course) avec son arme en main
+        gun = st.get('w', 'pistolet')
+        frames = soldier_frames(self.color, gun if gun in ('pistolet', 'shotgun', 'plasma', 'mitrailleur', 'sniper')
+                                else 'pistolet')
         if st.get('mv'):
             self.phase += g.delta_time * 0.012
-        o.bob = 0.012 if st.get('mv') else 0.0
+        from soldier import pick
+        seq = frames['views'][idx]
+        now = pg.time.get_ticks()
+        hp = st.get('hp', 100)
+        if hp < getattr(self, 'last_hp', 100) - 1:
+            self.hit_until = now + 220
+        self.last_hp = hp
+        img = pick(seq, st.get('mv'), self.phase, now, firing=now < g.net.flash_until + 70,
+                   hit=now < getattr(self, 'hit_until', 0))
+        self.muzzle = frames['muzzle'][idx]
+        o.bob = 0.0
         if img is not o.image:
             o.image = img
             o.IMAGE_WIDTH = img.get_width()
@@ -827,11 +843,14 @@ class RemotePlayerSprite:
         o.get_sprite()
         self.visible = o.visible
         self.screen_rect = o.screen_rect if o.visible else None
+        if o.visible:
+            from fx3d import shadow
+            shadow(g, self.x, self.y, 0.34)
         sess = g.net
         if o.visible and pg.time.get_ticks() < sess.flash_until and o.screen_rect:   # éclair de tir
             x, y, w, h = o.screen_rect
-            fx = x + w * (0.72 if idx in (0, 1, 7) else 0.5)
-            fy = y + h * 0.42
+            fx = x + w * self.muzzle[0]
+            fy = y + h * self.muzzle[1]
             r = max(4, int(h * 0.06))
             surf = pg.Surface((r * 4, r * 4), pg.SRCALPHA)
             pg.draw.circle(surf, (255, 220, 120, 200), (r * 2, r * 2), r * 2)
