@@ -103,7 +103,8 @@ class Player:
                 self.melee()
             if event.key == pg.K_l:
                 self.flashlight = not self.flashlight
-                self.game.sound.clunk.play()
+                snd = getattr(self.game.sound, 'mag_click', None) or self.game.sound.clunk
+                snd.play()
                 self.game.object_renderer.notify('LAMPE ' + ('ALLUMEE' if self.flashlight else 'ETEINTE'),
                                                  (120, 220, 255))
 

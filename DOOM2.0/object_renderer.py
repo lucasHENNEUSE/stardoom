@@ -283,6 +283,8 @@ class ObjectRenderer:
         tex[FROZEN] = proc.make_frozen_metal()
         tex[BIOMECH] = proc.make_biomech()
         tex[ALIEN_GLOW] = proc.make_biomech(seed=96, glow=True)
+        from tunnels import make_dock_hole, DOCK_HOLE          # trou d'arrimage (station Kepler)
+        tex[DOCK_HOLE] = make_dock_hole(tex[STATION]).convert()
         return tex
 
     def load_face_images(self):
@@ -380,9 +382,166 @@ class ObjectRenderer:
         self.render_game_objects()
         self.draw_world_particles()
         self.draw_particles()
+        self.draw_flashlight()
         self.draw_screen_effects()
         self.apply_brightness()
         self.apply_grade()
+
+    # ================================================================ lampe torche du casque
+    def lamp(self):
+        """État de la lampe pour cette image : (intensité 0..1, chaleur 0..1 = filament orangé, décalage du
+        faisceau en pixels). Allumage : clic, grésillements, puis le filament chauffe de l'orange au blanc.
+        Extinction : chute rapide, lueur orangée qui s'éteint. Le faisceau a de l'inertie quand on tourne."""
+        g = self.game
+        now = pg.time.get_ticks()
+        st = self.__dict__.setdefault('_lamp', {'on': False, 't': -99999, 'tick': None, 'res': (0.0, 0.0, 0.0),
+                                                 'ang': None, 'off': 0.0, 'dip': 0})
+        if st['tick'] == now:
+            return st['res']
+        p = g.player
+        on = bool(p.flashlight)
+        if on != st['on']:
+            st['on'] = on
+            st['t'] = now
+            snd = getattr(g.sound, 'hud_tick', None)
+            if snd and on:
+                snd.play()
+        u = now - st['t']
+        if on:
+            seq = ((60, 0.9, 0.55), (130, 0.05, 0.7), (200, 0.75, 0.6), (290, 0.08, 0.8))
+            for end, lv, wm in seq:
+                if u < end:
+                    level, warm = lv, wm
+                    break
+            else:
+                if u < 1000:                                         # le filament chauffe
+                    k = (u - 290) / 710
+                    k = k * k * (3 - 2 * k)
+                    level, warm = 0.55 + 0.45 * k, 0.85 * (1 - k)
+                else:
+                    level, warm = 1.0, 0.0
+                    level *= 0.975 + 0.025 * math.sin(now * 0.013) * math.sin(now * 0.0071)   # frémissement
+                    if now < st['dip']:
+                        level *= 0.82
+                    elif random.random() < 0.0015:                   # très rare micro-coupure
+                        st['dip'] = now + random.randint(40, 110)
+            if 60 <= u < 300 and random.random() < 0.15:
+                z = getattr(g.sound, 'zap', None)
+                if z:
+                    ch = z.play()
+                    if ch:
+                        ch.set_volume(0.12 * g.sound.sfx_level())
+        else:
+            level = max(0.0, 1 - u / 240) ** 2 * 0.55 if u < 600 else 0.0
+            warm = 1.0
+        a = p.angle                                                  # inertie : le faisceau traîne en tournant
+        if st['ang'] is None:
+            st['ang'] = a
+        da = (a - st['ang'] + math.pi) % math.tau - math.pi
+        st['ang'] = a
+        dt = max(1, g.delta_time or 16)
+        target = max(-95.0, min(95.0, -da / dt * 9000))
+        st['off'] += (target - st['off']) * min(1.0, dt * 0.012)
+        st['tick'] = now
+        st['res'] = (level, warm, st['off'])
+        return st['res']
+
+    def _flash_spot(self, r, bq, wq=0):
+        """Tache de lumière (additive) : coeur chaud, anneau plus vif au bord du faisceau, large halo doux."""
+        cache = self.__dict__.setdefault('_spot_cache', {})
+        key = (r, bq, wq)
+        spot = cache.get(key)
+        if spot is None:
+            R = int(r * 1.7)
+            n = 2 * R
+            yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
+            d = np.sqrt((xx - R) ** 2 + (yy - R) ** 2) / r
+            core = np.clip(1 - d * d, 0, 1) ** 1.4                       # le coeur du faisceau
+            ring = np.exp(-((d - 0.86) / 0.09) ** 2) * 0.13              # anneau du réflecteur
+            halo = np.clip(1 - d / 1.7, 0, 1) ** 2 * 0.16                # lumière diffuse autour
+            k = (core * 0.62 + ring + halo) * (bq / 10.0)
+            w = wq / 4.0                                                     # filament froid -> orangé
+            col = np.stack([k * 255, k * (244 - 90 * w), k * (212 - 150 * w)], axis=-1)
+            spot = pg.surfarray.make_surface(np.clip(col, 0, 255).astype(np.uint8).transpose(1, 0, 2))
+            if len(cache) > 60:
+                cache.clear()
+            cache[key] = spot
+        return spot
+
+    def _flash_mask(self, r, aq):
+        """Obscurité autour du faisceau (dans les niveaux sombres) : noir de plus en plus dense hors du cercle."""
+        cache = self.__dict__.setdefault('_mask_cache', {})
+        key = (r, aq)
+        m = cache.get(key)
+        if m is None:
+            W2, H2 = WIDTH + 80, HEIGHT + 80
+            yy, xx = np.mgrid[0:H2, 0:W2].astype(np.float32)
+            d = np.sqrt((xx - W2 / 2) ** 2 + (yy - H2 / 2) ** 2) / (r * 1.25)
+            a = np.clip((d - 0.75) / 1.4, 0, 1) ** 1.2 * aq * 18
+            m = pg.Surface((W2, H2), pg.SRCALPHA)
+            m.fill((0, 0, 0, 0))
+            alpha = pg.surfarray.pixels_alpha(m)
+            alpha[:, :] = np.clip(a, 0, 255).astype(np.uint8).T
+            del alpha
+            if len(cache) > 30:
+                cache.clear()
+            cache[key] = m
+        return m
+
+    def draw_flashlight(self):
+        g = self.game
+        p = g.player
+        lvl, warm, off = self.lamp()
+        if lvl < 0.02 or not getattr(self, 'lamp_screen', True):
+            return
+        rc = g.raycasting
+        amb = sum(g.map.ambient) / 3
+        s = max(0.25, min(1.0, (0.62 - amb) / 0.45))                     # niveau sombre : faisceau bien visible
+        try:
+            d = rc.depths[HALF_NUM_RAYS]
+        except (IndexError, AttributeError):
+            d = 6.0
+        d = max(0.4, min(12.0, d))
+        sway = math.sin(getattr(p, 'step_phase', 0.0)) * 9 if p.moving else 0.0     # le faisceau suit la marche
+        cx = HALF_WIDTH + sway + off
+        cy = HALF_HEIGHT + abs(math.cos(getattr(p, 'step_phase', 0.0))) * 5 * p.moving - p.recoil * 0.3
+        r = int(HEIGHT * 0.2 * max(0.55, min(1.3, 0.5 + d * 0.075)))   # plus le mur est loin, plus le cercle est large
+        r = max(40, r - r % 12)
+        b = s * max(0.25, min(1.15, 1.3 - d / 9.5)) * rc.light_mult ** 0.3 * lvl
+        bq = max(1, min(12, int(round(b * 10))))
+        sc = self.screen
+        aq = int(round(s * 8 * min(1.0, lvl * 1.3)))
+        if amb < 0.5 and aq >= 2:                                        # le reste de l'image s'enfonce dans le noir
+            m = self._flash_mask(r, aq)
+            sc.blit(m, (cx - m.get_width() / 2, cy - m.get_height() / 2))
+        spot = self._flash_spot(r, bq, int(round(warm * 4)))
+        sc.blit(spot, (cx - spot.get_width() / 2, cy - spot.get_height() / 2), special_flags=pg.BLEND_RGB_ADD)
+        if d < 2.4 and lvl > 0.5:                                        # reflets : mur tout proche
+            k = (2.4 - d) / 2.0 * s * lvl
+            fl = pg.Surface((int(r * 2.6), int(r * 0.22) + 2))          # (couleurs prémultipliées)
+            for i in range(6):                                           # traînée horizontale (reflet d'objectif)
+                q = i / 6
+                m = 0.05 * k * (0.4 + q)
+                pg.draw.ellipse(fl, (int(255 * m), int(240 * m), int(210 * m)),
+                                (fl.get_width() * q / 2, fl.get_height() * q / 2, fl.get_width() * (1 - q),
+                                 fl.get_height() * (1 - q)))
+            sc.blit(fl, (cx - fl.get_width() / 2, cy - fl.get_height() / 2), special_flags=pg.BLEND_RGB_ADD)
+            gl = int(r * 0.16) + 2
+            glint = pg.Surface((gl * 2, gl * 2))
+            pg.draw.circle(glint, (int(110 * k), int(110 * k), int(100 * k)), (gl, gl), gl)
+            pg.draw.circle(glint, (int(200 * k), int(200 * k), int(190 * k)), (gl, gl), max(1, gl // 3))
+            sc.blit(glint, (cx - gl + r * 0.18, cy - gl - r * 0.12), special_flags=pg.BLEND_RGB_ADD)
+        motes = self.__dict__.setdefault('_motes', [[random.uniform(-1, 1), random.uniform(-1, 1),
+                                                     random.uniform(0, 6.28), random.uniform(0.5, 1.5)]
+                                                    for _ in range(34)])
+        for m_ in motes:                                                 # poussières qui flottent dans le faisceau
+            m_[2] += 0.004 * g.delta_time * m_[3]
+            x = cx + (m_[0] + math.sin(m_[2]) * 0.08) * r * 0.95
+            y = cy + (m_[1] + math.cos(m_[2] * 0.7) * 0.06) * r * 0.95
+            rr = (m_[0] ** 2 + m_[1] ** 2)
+            if rr < 1:
+                a = int(120 * (1 - rr) * s * lvl)
+                sc.fill((a, a, int(a * 0.9)), (int(x), int(y), 2, 2), special_flags=pg.BLEND_RGB_ADD)
 
     def setup_secret_texture(self):
         """La paroi secrète copie le mur voisin, avec d'infimes indices (joints, éraflures, trace de main)."""
@@ -539,11 +698,13 @@ class ObjectRenderer:
         t = np.clip((dz - FOG_START) / (FOG_END - FOG_START), 0, 1)
         fog = t * t * (3 - 2 * t) * 0.94
         light *= ((1 - fog) * rc.light_mult)[None, :, None]
-        if p.flashlight and not ceiling:
+        lvl, warm, off = self.lamp()
+        if lvl > 0.02 and not ceiling:
             n = cos2.size
-            cone = np.exp(-((np.arange(n, dtype=np.float32) - n / 2) / (n * 0.2)) ** 2)
-            fl = cone[:, None] * np.clip(1.15 - dist / 9.0, 0, 1) * 0.95 * (1 - fog)[None, :]
-            light += fl[:, :, None] * np.array((1.0, 0.96, 0.82), np.float32)
+            c0 = n / 2 + off / WIDTH * n
+            cone = np.exp(-((np.arange(n, dtype=np.float32) - c0) / (n * 0.17)) ** 2)
+            fl = cone[:, None] * np.clip(1.15 - dist / 9.0, 0, 1) * 1.05 * lvl * (1 - fog)[None, :]
+            light += fl[:, :, None] * np.array((1.0, 0.96 - 0.35 * warm, 0.82 - 0.55 * warm), np.float32)
         out = flat[tex_idx]
         out *= light
         out += (np.asarray(rc.fog_color, np.float32)[None, :] * fog[:, None])[None, :, :]

@@ -1735,7 +1735,7 @@ def level_300():
         missions=[{'id': 'reine', 'kind': 'switch', 'text': "Survis aux champions et tue la Reine",
                    'short': "la Reine est morte", 'pos': BONUS_QUEEN, 'marker': 'LA REINE'}],
         lights=lights, items=items, guards=[], decor=decor, bloody=[], crowd=crowd, bonus_props=props,
-        dark_cells=[((x, y), 0.04 if y == 11 else 0.1) for (x, y) in BONUS_TRENCH]
+        dark_cells=[((x, y), 0.32 if y == 11 else 0.42) for (x, y) in BONUS_TRENCH]
         + [(p, 0.24) for p in BONUS_GATES] + [((x, 14), 0.5) for x in range(24, 27)],
         ambient=(0.78, 0.64, 0.6), fog=(40, 18, 24), floor=(132, 100, 72), ceiling=(60, 34, 36),
         riser=SANDSTONE, particles='embers', flicker=False, sky=True, sky_tint=(150, 70, 110),
@@ -1960,6 +1960,17 @@ LEVELS = {1: level_1(), 2: level_2(), 3: level_3(), 4: level_4(), 5: level_5(), 
           BONUS_LEVEL: level_300(),
           STAGE_COLONY: stage_colony(), STAGE_SEABED: stage_seabed(), STAGE_KEPLER: stage_kepler(),
           200: arena_colisee(), 201: arena_citadelle(), 202: arena_station()}
+
+
+def add_dock_hole(levels):
+    """Station Kepler : derrière le point de départ, le trou découpé par le tunnel d'arrimage du vaisseau."""
+    cfg = levels[30]
+    x, y = int(cfg['spawn'][0]) - 2, int(cfg['spawn'][1])
+    cfg['grid'][y][x] = 135
+    cfg['lights'] = list(cfg.get('lights', [])) + [((x + 1.2, y + 0.5), 'cyan')]
+
+
+add_dock_hole(LEVELS)
 
 
 def add_grenade_crates(levels, ids):

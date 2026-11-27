@@ -419,6 +419,90 @@ def follow(partner, main, now, side=0.75, behind=0.55):
         partner.fire()
 
 
+def draw_beam(ix, sc, act, now):
+    """Le faisceau de la lampe du casque, vu de l'extérieur : un cône de lumière dans la poussière, qui part
+    du casque, s'élargit et vient faire une tache sur le mur ; éclat aveuglant quand il est tourné vers nous."""
+    from fx3d import project
+    from arena import ray_to_wall
+    g = ix.game
+    lvl, warm, _ = g.object_renderer.lamp()
+    if lvl < 0.03:
+        return
+    hx, hy, hz = act.head()
+    hz += 0.02
+    a = act.a
+    wx, wy = ray_to_wall(g.map, hx, hy, a, 7.0)
+    d = max(0.5, math.hypot(wx - hx, wy - hy))
+    H = project(g, hx + math.cos(a) * 0.08, hy + math.sin(a) * 0.08, hz)
+    if H is None:
+        return
+    for _ in range(6):                                               # (le bout ne doit pas passer derrière la caméra)
+        ex, ey, ez = hx + math.cos(a) * d, hy + math.sin(a) * d, hz - 0.12 * d / 3
+        E = project(g, ex, ey, ez)
+        if E is not None:
+            break
+        d *= 0.6
+    else:
+        return
+    w = 0.12 + d * 0.3
+    px, py = -math.sin(a), math.cos(a)
+    L = project(g, ex + px * w, ey + py * w, ez)
+    R = project(g, ex - px * w, ey - py * w, ez)
+    T = project(g, ex, ey, ez + w * 0.8)
+    B = project(g, ex, ey, ez - w * 0.8)
+    if not (L and R and T and B):
+        return
+    layer = _CACHE.get('beam_layer')
+    if layer is None:
+        layer = pg.Surface(RES)
+        _CACHE['beam_layer'] = layer
+    layer.fill((0, 0, 0))
+    col = (255, 244 - int(90 * warm), 212 - int(150 * warm))
+    view = act.view()
+    toward = view in (0, 1, 7)                                       # tourné vers nous : pas de cône, un éclat
+    for i in range(0 if toward else 12):                             # cône : du plus large (pâle) au plus serré
+        k = 1 - i / 12
+        m = 0.028 * lvl * (0.5 + i * 0.16)
+        c = tuple(min(255, int(v * m)) for v in col)
+        mx, my = (L[0] + R[0]) / 2, (L[1] + R[1]) / 2
+        pts = [(H[0], H[1]), (mx + (L[0] - mx) * k, my + (L[1] - my) * k), (mx + (R[0] - mx) * k, my + (R[1] - my) * k)]
+        pg.draw.polygon(layer, c, pts)
+    rw = max(4, abs(R[0] - L[0]) * 0.5)
+    rh = max(3, abs(B[1] - T[1]) * 0.5)
+    if not toward and view not in (3, 4, 5) and rw < WIDTH:          # tache douce sur le mur (dégradé lisse)
+        blob = _CACHE.get('blob')
+        if blob is None:
+            n = 128
+            yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
+            dd = np.sqrt((xx - n / 2) ** 2 + (yy - n / 2) ** 2) / (n / 2)
+            v = (np.clip(1 - dd, 0, 1) ** 1.8 * 150).astype(np.uint8)
+            blob = pg.surfarray.make_surface(np.stack([v, v, v], -1))
+            _CACHE['blob'] = blob
+        bl = pg.transform.smoothscale(blob, (int(rw * 2), int(rh * 2)))
+        bl.fill((int(col[0] * lvl), int(col[1] * lvl), int(col[2] * lvl)), special_flags=pg.BLEND_RGB_MULT)
+        layer.blit(bl, (E[0] - rw, E[1] - rh), special_flags=pg.BLEND_RGB_ADD)
+    rng = random.Random(int(now // 90))
+    for _ in range(0 if toward else 18):                             # poussière qui scintille dans le faisceau
+        q = rng.random()
+        sx = H[0] + (E[0] - H[0]) * q + rng.uniform(-1, 1) * rw * q
+        sy = H[1] + (E[1] - H[1]) * q + rng.uniform(-1, 1) * rh * q
+        v = int(90 * lvl * (1 - q * 0.5))
+        layer.fill((v, v, int(v * 0.85)), (int(sx), int(sy), 2, 2))
+    sc.blit(layer, (0, 0), special_flags=pg.BLEND_RGB_ADD)
+    if toward:                                                       # tourné vers nous : éclat de la lampe
+        k = (1.0 if view == 0 else 0.55) * lvl
+        o = act.obj
+        r = max(4, min(14, int((o.screen_rect[3] if o.screen_rect else 100) * 0.03)))
+        fl = pg.Surface((r * 8, r * 2))
+        for i in range(5):
+            q = i / 5
+            m = 0.12 * k * (0.4 + q)
+            pg.draw.ellipse(fl, tuple(int(v * m) for v in col), (fl.get_width() * q / 2, fl.get_height() * q / 2,
+                                                                 fl.get_width() * (1 - q), fl.get_height() * (1 - q)))
+        pg.draw.circle(fl, (int(255 * k), int(255 * k), int(240 * k)), (r * 4, r), max(2, r // 2))
+        sc.blit(fl, (H[0] - r * 4, H[1] - r), special_flags=pg.BLEND_RGB_ADD)
+
+
 class SlidingDoor:
     """Porte coulissante plaquée contre un mur (le temps d'une scène) : le battant glisse sur le côté et
     laisse voir le sas éclairé derrière. open_k : 0 = fermée, 1 = ouverte."""
@@ -623,6 +707,9 @@ class LevelIntro:
         self.line_t = 0
         self.speaker = ''
         self.style = None             # filtre d'image du moment
+        self.light = None             # éclairage global imposé (None = normal)
+        self.lamp_glow = False
+        self.beam = False             # cône de la lampe du casque, vu de l'extérieur
         self.tint = None
         self.white = 0.0
         self.card = None              # carton plein écran (film muet, caméra morte)
@@ -653,6 +740,8 @@ class LevelIntro:
         g = self.game
         if self.home is None:
             self.home = (g.current_level, self.P0, self.a0)
+            # on GARDE la carte du niveau (brèches, portes, progression) : elle est remise telle quelle au retour
+            self.saved_world = (g.map, g.object_handler, g.pathfinding)
         cfg = LEVELS[level]
         g.load_level(level, cfg['spawn'], cfg['angle'])
         self.P0, self.a0 = cfg['spawn'], cfg['angle']
@@ -666,7 +755,12 @@ class LevelIntro:
         lvl, P0, a0 = self.home
         self.home = None
         self.overlays = []
-        g.load_level(lvl, P0, a0)
+        g.map, g.object_handler, g.pathfinding = self.saved_world
+        g.current_level = lvl
+        g.raycasting.set_level_params()
+        g.object_renderer.set_level()
+        g.map.version += 1
+        g.map.dirty_paths = True
         self.P0, self.a0 = P0, a0
         self.actor.x, self.actor.y = P0
         self.actor.a = a0
@@ -806,7 +900,9 @@ class LevelIntro:
         self.script(self, t)
         if self.card is None:
             rc = g.raycasting
-            if self.dark:                                           # noir total : l'éclair du tir éclaire tout
+            if getattr(self, 'light', None) is not None:          # éclairage imposé par la scène
+                rc.light_mult = 1.4 if now - self.actor.fire_t < 80 else self.light
+            elif self.dark:                                         # noir total : l'éclair du tir éclaire tout
                 rc.light_mult = 1.4 if now - self.actor.fire_t < 80 else 0.04
             elif self.style == 'thermal':                           # la chaleur se voit même dans le noir
                 rc.light_mult = 3.2
@@ -828,6 +924,8 @@ class LevelIntro:
             if self.partner is not None:
                 self.partner.draw(now)
             self.actor.draw(now)
+            # la tache de lumière « vue de la caméra » n'a de sens que si la caméra est dans le dos du soldat
+            g.object_renderer.lamp_screen = not self.beam or self.actor.view() in (3, 4, 5)
             for pr in self.props:
                 pr.draw()
             g.object_renderer.draw()
@@ -947,6 +1045,18 @@ class LevelIntro:
                 img = f.render(txt, True, c)
                 img.set_alpha(a)
                 sc.blit(img, (box.left + 14, box.top + 8 + i * 48))
+        if getattr(self, 'beam', False) and self.card is None:
+            for act in (self.actor, self.partner):
+                if act is not None and not act.hidden:
+                    draw_beam(self, sc, act, now)
+        if getattr(self, 'lamp_glow', False) and self.actor.obj.visible and self.actor.obj.screen_rect:
+            rx, ry, rw, rh = self.actor.obj.screen_rect                # la lampe du casque, vue de face
+            hx, hy = rx + rw * 0.5, ry + rh * 0.1
+            gl = pg.Surface((min(90, int(rh * 0.25)) + 2,) * 2)
+            c = gl.get_width() // 2
+            for q, al in ((1.0, 18), (0.55, 45), (0.25, 120), (0.1, 230)):     # (couleurs prémultipliées)
+                pg.draw.circle(gl, (255 * al // 255, 245 * al // 255, 210 * al // 255), (c, c), max(1, int(c * q)))
+            sc.blit(gl, (hx - c, hy - c), special_flags=pg.BLEND_RGB_ADD)
         if self.tint:
             _overlay(sc, self.tint[0], self.tint[1])
         if self.ui:
@@ -1060,6 +1170,10 @@ class LevelIntro:
         g = self.game
         from scope import set_fov
         set_fov(self.base_fov)
+        g.object_renderer.lamp_screen = True
+        ch = getattr(self, 'weld_ch', None)                          # (chalumeau encore allumé si on a passé)
+        if ch:
+            ch.stop()
         if self.home is not None:
             self.back_home()
         A = self.actor
@@ -1381,77 +1495,144 @@ def script_30(ix, t):
     ship.x = _lerp(6.0, 31.2, 1 - (1 - min(1.0, t / 8600)) ** 2)        # il ralentit en approchant
     ship.z = 0.2 + 0.05 * math.sin(t * 0.002)
     hull = (35.95, 22.0, 0.45)
-    ix.tube = (ship, hull, max(0.0, min(1.0, (t - 8800) / 2600)))
+    ix.tube = (ship, hull, max(0.0, min(1.0, (t - 8800) / 2600)), t)
     if not getattr(ix, 'tube_on', False):
         ix.tube_on = True
+        ix.cut_sparks = []
         ix.overlays.append(lambda sc, tt: draw_dock_tube(ix, sc))
-    if t > 8800:
-        if ix.once('fire', t, 8800):
-            ix.sfx('laser', 0.8)
-            ix.sfx('hiss', 0.7)
-        if ix.once('clamp', t, 11400):
-            ix.sfx('mag_click', 1.0)
-            ix.sfx('clunk', 1.0)
-            ix.shake(4)
-            g.fx3d.impact(*hull, (180, 220, 255), 18)
-        if 11400 < t < 12600 and random.random() < 0.6:            # l'air qui fuse à la jonction
-            g.object_renderer.spawn_smoke(hull[0] - 0.1, hull[1] + random.uniform(-0.2, 0.2), hull[2], 1,
-                                          size=(0.1, 0.2), life=(600, 1000), color=(220, 230, 240), rise=0.0, spread=0.1)
-        if ix.once('press', t, 12000):
-            ix.sfx('pressurize', 0.8)
-            ix.say("Kepler, ici la fregate Helios. Tunnel d'arrimage en place.", "HELIOS")
-        if ix.once('reply', t, 14200):
-            ix.sfx('beep', 0.6)
-            ix.say("Arrimage confirme. Bienvenue a bord, soldat.", "STATION KEPLER")
+    if ix.once('fire', t, 8800):
+        ix.sfx('laser', 0.8)
+        ix.sfx('hiss', 0.7)
+    if ix.once('clamp', t, 11400):                                   # la bague se plaque contre la coque
+        ix.sfx('mag_click', 1.0)
+        ix.sfx('clunk', 1.0)
+        ix.shake(4)
+    if 11700 < t < 14300:                                            # découpe de la paroi au chalumeau
+        if ix.once('weld', t, 11700):
+            ix.weld_ch = None
+            s_ = getattr(g.sound, 'weld', None)
+            if s_:
+                ix.weld_ch = s_.play(-1)
+                if ix.weld_ch:
+                    ix.weld_ch.set_volume(0.7 * g.sound.sfx_level())
+        g.raycasting.flash = max(g.raycasting.flash, random.uniform(0.15, 0.4))
+    if ix.once('cut_done', t, 14300):
+        ch = getattr(ix, 'weld_ch', None)
+        if ch:
+            ch.fadeout(200)
+        ix.sfx('boom', 0.6)                                          # la plaque découpée tombe à l'intérieur
+        ix.sfx('clunk', 0.9)
+        ix.shake(6)
+        g.object_renderer.spawn_smoke(hull[0] - 0.1, hull[1], hull[2], 10, size=(0.12, 0.3), life=(900, 1600),
+                                      color=(200, 190, 180), rise=0.0002, spread=0.15)
+    if 14300 < t < 15400 and random.random() < 0.6:                  # l'air fuse à la jonction
+        g.object_renderer.spawn_smoke(hull[0] - 0.1, hull[1] + random.uniform(-0.2, 0.2), hull[2], 1,
+                                      size=(0.1, 0.2), life=(600, 1000), color=(220, 230, 240), rise=0.0, spread=0.1)
+    if ix.once('press', t, 14900):
+        ix.sfx('pressurize', 0.8)
+        ix.say("Kepler, ici la fregate Helios. Passage ouvert, j'entre.", "HELIOS")
+    if ix.once('reply', t, 17000):
+        ix.sfx('beep', 0.6)
+        ix.say("Bienvenue a bord, soldat. On a besoin de vous.", "STATION KEPLER")
     if t < 3800:                                                     # le vaisseau surgit du fond des étoiles
         ix.camera(32.0, 25.8, 0.75, ship.x, ship.y, ship.z + 0.2, fov=ix.base_fov * 0.8)
     elif t < 7200:                                                   # il défile, la caméra l'accompagne
         ix.camera(ship.x - 1.6, ship.y + 2.6, 0.55, ship.x + 0.4, ship.y, ship.z + 0.25)
-    elif t < 12600:                                                  # le tunnel sort du vaisseau (de profil)
+    elif t < 11600:                                                  # le tunnel sort du vaisseau (de profil)
         ix.camera(33.4, 25.6, 0.5, 33.6, 22.0, 0.42, fov=ix.base_fov * 0.95)
     else:                                                            # gros plan : il se colle à la passerelle
-        ix.camera(_lerp(31.6, 33.4, _seg(t, 12600, 16500)), 24.3, 0.62, 35.2, 22.0, 0.48, fov=ix.base_fov * 0.75)
+        ix.camera(_lerp(31.6, 33.6, _seg(t, 11600, 19000)), 24.3, 0.62, 35.2, 22.0, 0.48, fov=ix.base_fov * 0.75)
 
 
-script_30.dur = 16500
+script_30.dur = 19000
 
 
 def draw_dock_tube(ix, sc):
-    """Tunnel d'arrimage : un tube métallique annelé qui sort du flanc du vaisseau, s'allonge jusqu'à la
-    passerelle de la station et s'y verrouille (bague lumineuse)."""
+    """Tunnel d'arrimage : un tube métallique en accordéon, ombré comme un vrai cylindre, qui sort du flanc du
+    vaisseau, se plaque contre la coque, la DÉCOUPE au chalumeau (arc incandescent, gerbes d'étincelles)
+    puis pousse la plaque à l'intérieur : on voit le trou éclairé au bout."""
     from fx3d import project
-    ship, hull, k = ix.tube
+    import raycasting as rcm
+    ship, hull, k, t = ix.tube
     if k <= 0:
         return
     k = _ease(k)
     a = (ship.x + 0.75, ship.y, ship.z + 0.32)
     b = (a[0] + (hull[0] - a[0]) * k, a[1] + (hull[1] - a[1]) * k, a[2] + (hull[2] - a[2]) * k)
-    R = 0.13
+    R = 0.14
     pa, pb = project(ix.game, *a), project(ix.game, *b)
     if not pa or not pb:
         return
-    import raycasting as rcm
     ra, rb = R * rcm.SCREEN_DIST / pa[2], R * rcm.SCREEN_DIST / pb[2]
     dx, dy = pb[0] - pa[0], pb[1] - pa[1]
     L = math.hypot(dx, dy) or 1
     nx, ny = -dy / L, dx / L
-    body = [(pa[0] + nx * ra, pa[1] + ny * ra), (pb[0] + nx * rb, pb[1] + ny * rb),
-            (pb[0] - nx * rb, pb[1] - ny * rb), (pa[0] - nx * ra, pa[1] - ny * ra)]
-    pg.draw.polygon(sc, (70, 76, 86), body)
-    hl = [(pa[0] + nx * ra * 0.6, pa[1] + ny * ra * 0.6), (pb[0] + nx * rb * 0.6, pb[1] + ny * rb * 0.6),
-          (pb[0] + nx * rb * 0.2, pb[1] + ny * rb * 0.2), (pa[0] + nx * ra * 0.2, pa[1] + ny * ra * 0.2)]
-    pg.draw.polygon(sc, (150, 158, 170), hl)                        # reflet
-    n = max(2, int(10 * k))
-    for i in range(n + 1):                                           # anneaux de renfort
+    strips = 9                                                       # ombrage cylindrique (lumière en haut)
+    for i in range(strips):
+        u0, u1 = -1 + 2 * i / strips, -1 + 2 * (i + 1) / strips
+        um = (u0 + u1) / 2
+        lit = 0.25 + 0.75 * max(0.0, math.sqrt(max(0.0, 1 - um * um)) * (0.75 + 0.25 * -um))
+        col = (int(90 * lit + 18), int(96 * lit + 18), int(108 * lit + 20))
+        poly = [(pa[0] + nx * ra * u0, pa[1] + ny * ra * u0), (pb[0] + nx * rb * u0, pb[1] + ny * rb * u0),
+                (pb[0] + nx * rb * u1, pb[1] + ny * rb * u1), (pa[0] + nx * ra * u1, pa[1] + ny * ra * u1)]
+        pg.draw.polygon(sc, col, poly)
+    n = max(3, int(16 * k))
+    for i in range(n + 1):                                           # soufflets de l'accordéon
         u = i / n
         cx, cy = pa[0] + dx * u, pa[1] + dy * u
         r = ra + (rb - ra) * u
-        pg.draw.line(sc, (40, 44, 50), (cx + nx * r, cy + ny * r), (cx - nx * r, cy - ny * r), max(2, int(r * 0.25)))
-        if i % 3 == 1:
-            pg.draw.circle(sc, (255, 190, 60), (int(cx + nx * r * 0.8), int(cy + ny * r * 0.8)), max(2, int(r * 0.12)))
-    pg.draw.polygon(sc, (25, 28, 32), body, 2)
-    col = (120, 220, 255) if k < 1 else (120, 255, 150)              # bague de verrouillage
-    pg.draw.ellipse(sc, col, (pb[0] - rb * 0.45, pb[1] - rb * 1.1, rb * 0.9, rb * 2.2), max(2, int(rb * 0.18)))
+        w = max(2, int(r * 0.22))
+        pg.draw.line(sc, (28, 30, 36), (cx + nx * r * 1.04, cy + ny * r * 1.04), (cx - nx * r * 1.04, cy - ny * r * 1.04), w)
+        pg.draw.line(sc, (150, 156, 168), (cx + nx * r * 1.0 + dx / n * 0.25, cy + ny * r * 1.0 + dy / n * 0.25),
+                     (cx + nx * r * 0.4 + dx / n * 0.25, cy + ny * r * 0.4 + dy / n * 0.25), max(1, w // 2))
+        if i % 4 == 2:                                               # balises qui clignotent
+            on = (t // 300 + i) % 2 == 0
+            pg.draw.circle(sc, (255, 190, 60) if on else (90, 60, 20), (int(cx - nx * r * 0.85), int(cy - ny * r * 0.85)),
+                           max(2, int(r * 0.13)))
+    for cx, cy, r in ((pa[0], pa[1], ra), (pb[0], pb[1], rb)):     # colliers à bandes de danger
+        for j in range(6):
+            u0 = -1 + j / 3
+            col = (230, 190, 40) if j % 2 == 0 else (30, 30, 30)
+            p0 = (cx + nx * r * u0, cy + ny * r * u0)
+            p1 = (cx + nx * r * (u0 + 1 / 3), cy + ny * r * (u0 + 1 / 3))
+            pg.draw.line(sc, col, p0, p1, max(3, int(r * 0.3)))
+    # --- au bout : bague, découpe, trou
+    ex, ey = pb[0], pb[1]
+    rx, ry = rb * 0.42, rb * 1.08
+    box = pg.Rect(int(ex - rx), int(ey - ry), max(2, int(rx * 2)), max(2, int(ry * 2)))
+    cut = max(0.0, min(1.0, (t - 11700) / 2600))
+    if t > 14300:                                                    # trou ouvert : l'intérieur éclairé de la station
+        pg.draw.ellipse(sc, (230, 236, 210), box)
+        pg.draw.ellipse(sc, (255, 160, 60), box, max(2, int(rb * 0.12)))
+    elif cut > 0:
+        ang = -math.pi / 2 + cut * math.tau                          # point de découpe qui fait le tour
+        steps = max(2, int(40 * cut))
+        pts = [(ex + math.cos(-math.pi / 2 + cut * math.tau * q / steps) * rx,
+                ey + math.sin(-math.pi / 2 + cut * math.tau * q / steps) * ry) for q in range(steps + 1)]
+        pg.draw.lines(sc, (255, 120, 30), False, pts, max(3, int(rb * 0.16)))      # sillon incandescent
+        pg.draw.lines(sc, (255, 240, 180), False, pts[-max(2, steps // 4):], max(2, int(rb * 0.08)))
+        px, py = ex + math.cos(ang) * rx, ey + math.sin(ang) * ry
+        glow = pg.Surface((int(rb * 1.0) + 2, int(rb * 1.0) + 2), pg.SRCALPHA)
+        gc = glow.get_width() // 2
+        for q, al in ((1.0, 30), (0.55, 80), (0.25, 220)):
+            pg.draw.circle(glow, (255, 170, 80, al), (gc, gc), max(1, int(rb * 0.5 * q)))
+        sc.blit(glow, (px - gc, py - gc), special_flags=pg.BLEND_RGBA_ADD)
+        for _ in range(6):                                           # gerbes d'étincelles
+            aa = random.uniform(0, math.tau)
+            sp = random.uniform(2, 7)
+            ix.cut_sparks.append([px, py, math.cos(aa) * sp, math.sin(aa) * sp - 2, random.randint(8, 22)])
+    pg.draw.ellipse(sc, (120, 220, 255) if t < 11400 else (120, 255, 150), box.inflate(4, 4), max(2, int(rb * 0.14)))
+    keep = []
+    for spk in ix.cut_sparks:                                        # étincelles : gravité, refroidissement
+        spk[0] += spk[2]
+        spk[1] += spk[3]
+        spk[3] += 0.45
+        spk[4] -= 1
+        if spk[4] > 0:
+            c = (255, int(150 + 5 * spk[4]) if spk[4] < 21 else 255, int(60 + 8 * spk[4]) if spk[4] < 24 else 255)
+            pg.draw.line(sc, c, (spk[0], spk[1]), (spk[0] - spk[2], spk[1] - spk[3]), 2)
+            keep.append(spk)
+    ix.cut_sparks = keep[-260:]
 
 def script_31(ix, t):
     """BLIZZARD : sa silhouette sort du blanc ; gros plan sur la buée ; la glace craque."""
@@ -1609,6 +1790,7 @@ def script_80(ix, t):
     """1931 : film muet, cartons ; une comptine... il se retourne d'un coup. Personne."""
     A = ix.actor
     ix.game.player.flashlight = True
+    ix.beam = True
     ix.style = 'film'
     ix.show_title = False
     if t < 2200:
@@ -1665,32 +1847,66 @@ def script_81(ix, t):
 
 
 def script_90(ix, t):
-    """LE COEUR : la ruche bat, l'image se dédouble ; un rugissement, il arrose les ténèbres."""
+    """LA LAMPE : il entre dans la Ruche plongée dans le noir, s'arrête, porte la main à son casque...
+    la lampe grésille, clignote, puis s'allume et révèle les murs de chair qui battent. Quelque chose bouge :
+    il arrose les ténèbres, puis avance dans le faisceau."""
     A = ix.actor
-    ix.style = 'hive'
-    ix.game.player.flashlight = True
-    for i in range(8):
-        if ix.once('hb%d' % i, t, 200 + i * 1047):
+    g = ix.game
+    p = g.player
+    beat = max(0.0, math.sin(t * 0.006)) ** 6
+    for i in range(10):
+        if ix.once('hb%d' % i, t, 300 + i * 1047):
             ix.sfx('heartbeat', 0.8)
-    if t < 4200:
-        k = _seg(t, 0, 4200)
-        ix.walk(t, 300, 4000, (0, 0), (1.2, 0))
-        ix.orbit(0.15, _lerp(3.2, 1.3, k), _lerp(0.9, 0.4, k))         # lente poussée vers lui
-    elif t < 8600:
-        if ix.once('roar', t, 4300):
-            ix.sfx('boss_roar', 0.7)
-            ix.shake(8)
+    if t < 4200:                                                     # --- dans le noir
+        ix.light = 0.07 + 0.05 * beat
+        p.flashlight = False
+        ix.tint = ((120, 0, 20), 10 + 30 * beat)
+        ix.walk(t, 300, 3800, (0, 0), (1.2, 0))
+        ix.over_shoulder(1.05, 0.6, 5.0, 0.45)
+        if ix.once('breath', t, 400):
+            ix.sfx('helmet_breath', 0.8)
+    elif t < 6300:                                                   # --- il allume sa lampe
+        if ix.once('hand', t, 4200):
+            A.flinch()                                               # (la main monte au casque)
+        if ix.once('click', t, 4600):
+            ix.sfx('mag_click', 1.0)
+            ix.sfx('hud_tick', 0.8)
+        u = t - 4600
+        p.flashlight = u > 0                                         # (grésillement + filament : voir lamp())
+        lvl = g.object_renderer.lamp()[0] if u > 0 else 0.0
+        ix.light = 0.06 + 0.32 * lvl if u < 1000 else _lerp(0.38, 0.45, _seg(t, 5600, 6300))
+        ix.beam = u > 0
+        ix.tint = ((120, 0, 20), 8 + 20 * beat)
+        ix.orbit(0.55, 1.2, 0.5, 0.0, fov=ix.base_fov * 0.85)        # de trois-quarts face : on voit la lampe
+        ix.lamp_glow = lvl > 0.3
+    elif t < 9600:                                                   # --- le faisceau révèle la Ruche
+        p.flashlight = True
+        ix.lamp_glow = False
+        ix.beam = True
+        ix.light = 0.45
+        ix.tint = ((140, 10, 30), 6 + 26 * beat)
+        ix.turn(t, 6300, 7600, 0.0, -0.7)                            # il balaie la pièce de sa lampe
+        ix.turn(t, 7600, 8800, -0.7, 0.45)
+        if ix.once('roar', t, 8200):
+            ix.sfx('boss_roar', 0.6)
+            ix.shake(6)
             A.flinch()
-        for i in range(12):
-            if ix.once('f%d' % i, t, 5100 + i * 130):
+        for i in range(8):
+            if ix.once('f%d' % i, t, 8700 + i * 120):
                 A.fire()
-        ix.over_shoulder(0.9, 0.58, 5.0, 0.45)
-    else:
-        if ix.once('obj', t, 8700):
+        ix.over_shoulder(0.95, 0.6, 5.0, 0.45)
+    else:                                                            # --- il avance dans le faisceau
+        p.flashlight = True
+        ix.beam = True
+        ix.light = 0.45
+        ix.turn(t, 9600, 10200, 0.45, 0.0)
+        if ix.once('obj', t, 10000):
             ix.say("Six nids. Six charges. Et pas une balle de trop.", "")
-        ix.walk(t, 8700, 12600, (1.2, 0), (2.5, 0))
+        ix.walk(t, 10200, 13000, (1.2, 0), (2.4, 0))
         ix.orbit(-math.pi / 2 - 0.3, 1.6, 0.42)
 
+
+script_90.dur = 13600
 
 def script_100(ix, t):
     """RALENTI : la marche du héros vers la caméra ; le Dévoreur rugit ; le temps reprend."""

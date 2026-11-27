@@ -279,11 +279,12 @@ class RayCasting:
         ly = np.clip((hit_y - dy * 0.02).astype(np.int32), 0, gmap.rows - 1)
         light = (np.asarray(gmap.ambient, np.float32) + self.flash
                  + gmap.light_static_np[ly, lx] + gmap.light_fire_np[ly, lx] * self.fire_flicker)
-        if player.flashlight:
-            # lampe torche du casque : cône lumineux au centre, qui faiblit avec la distance
-            cone = np.exp(-((RAY_IDX - HALF_NUM_RAYS) / (NUM_RAYS * 0.2)) ** 2)
-            fl = (cone * np.clip(1.15 - dist / 9.0, 0, 1) * 0.95).astype(np.float32)
-            light = light + fl[:, None] * np.array((1.0, 0.96, 0.82), np.float32)
+        lvl, warm, off = self.game.object_renderer.lamp()
+        if lvl > 0.02:
+            # lampe torche du casque : cône lumineux (qui traîne un peu quand on tourne), faiblit avec la distance
+            cone = np.exp(-((RAY_IDX - HALF_NUM_RAYS - off / SCALE) / (NUM_RAYS * 0.15)) ** 2)
+            fl = (cone * np.clip(1.25 - dist / 10.0, 0, 1) * 1.25 * lvl).astype(np.float32)
+            light = light + fl[:, None] * np.array((1.0, 0.96 - 0.35 * warm, 0.82 - 0.55 * warm), np.float32)
         t = np.clip((depth - FOG_START) / (FOG_END - FOG_START), 0, 1)
         fog = t * t * (3 - 2 * t) * 0.94
         k = (1.0 - fog) * self.light_mult * 255 * np.where(side == 1, SIDE_SHADE, 1.0)
@@ -395,9 +396,10 @@ class RayCasting:
         ly = np.clip((hy - dy[idx] * 0.02).astype(np.int32), 0, gmap.rows - 1)
         light = (np.asarray(gmap.ambient, np.float32) + self.flash
                  + gmap.light_static_np[ly, lx] + gmap.light_fire_np[ly, lx] * self.fire_flicker)
-        if player.flashlight:
-            cone = np.exp(-((idx - HALF_NUM_RAYS) / (NUM_RAYS * 0.2)) ** 2)
-            fl = (cone * np.clip(1.15 - dd / 9.0, 0, 1) * 0.95).astype(np.float32)
+        lvl, warm, off = self.game.object_renderer.lamp()
+        if lvl > 0.02:
+            cone = np.exp(-((idx - HALF_NUM_RAYS - off / SCALE) / (NUM_RAYS * 0.15)) ** 2)
+            fl = (cone * np.clip(1.25 - dd / 10.0, 0, 1) * 1.25 * lvl).astype(np.float32)
             light = light + fl[:, None] * np.array((1.0, 0.96, 0.82), np.float32)
         t = np.clip((pdepth - FOG_START) / (FOG_END - FOG_START), 0, 1)
         fog = t * t * (3 - 2 * t) * 0.94

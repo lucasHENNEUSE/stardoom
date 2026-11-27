@@ -61,9 +61,10 @@ class SpriteObject:
         else:
             lr, lg, lb = self.game.map.light_at(int(self.x), int(self.y), rc.fire_flicker)
             boost = rc.flash
-            if self.game.player.flashlight:
-                off = (self.screen_x - HALF_WIDTH) / (WIDTH * 0.2)
-                boost += math.exp(-off * off) * max(0.0, 1.15 - self.dist / 9.0) * 0.95
+            lvl, warm, loff = self.game.object_renderer.lamp()
+            if lvl > 0.02:
+                off = (self.screen_x - HALF_WIDTH - loff) / (WIDTH * 0.17)
+                boost += math.exp(-off * off) * max(0.0, 1.2 - self.dist / 9.0) * 1.05 * lvl
             lr += boost; lg += boost; lb += boost * 0.85
         k = (1 - fog) * 255 * rc.light_mult
         q = 24

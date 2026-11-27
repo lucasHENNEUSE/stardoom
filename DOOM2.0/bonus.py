@@ -550,6 +550,8 @@ def populate(game, oh):
     for x, y, row in cfg.get('crowd', []):
         oh.add_sprite(CrowdSprite(game, (x, y), row))
     add_props(game, oh)
+    from tunnels import TunnelLayers                            # le tunnel des champions, en profondeur
+    TunnelLayers(game).add_to(oh)
     rng = random.Random(13)
     for i in range(6):                                          # des yeux dans le noir du tunnel
         oh.add_sprite(TunnelEyes(game, (rng.uniform(24.3, 26.7), rng.uniform(11.15, 11.6)),
